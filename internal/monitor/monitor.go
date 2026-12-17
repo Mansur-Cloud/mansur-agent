@@ -111,7 +111,7 @@ func ignored(cfg protocol.AgentConfig, name string) bool {
 			return true
 		}
 	}
-	return strings.HasPrefix(name, "mansur-")
+	return strings.HasPrefix(name, "mansur-rt-") // our throwaway restore-test containers
 }
 
 func (m *Monitor) containers(ctx context.Context) {

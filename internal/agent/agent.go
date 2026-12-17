@@ -380,7 +380,7 @@ func (a *Agent) discoverLoop(ctx context.Context) {
 			keys = append(keys, s.Key())
 		}
 		sort.Strings(keys)
-		hash := strings.Join(keys, "|")
+		hash := "v1:" + strings.Join(keys, "|") // prefix: an empty plan must differ from "never proposed"
 		if hash == a.getLocal().ProposalHash {
 			return
 		}

@@ -84,7 +84,7 @@ func Discover(ctx context.Context) []protocol.Source {
 	if docker.Available(ctx) {
 		containers, _ := docker.List(ctx)
 		for _, c := range containers {
-			if c.State != "running" || strings.HasPrefix(c.Name, "mansur-") {
+			if c.State != "running" || strings.HasPrefix(c.Name, "mansur-rt-") {
 				continue
 			}
 			switch kind := dbKind(c.Image); kind {
@@ -93,7 +93,11 @@ func Discover(ctx context.Context) []protocol.Source {
 				if user == "" {
 					user = "postgres"
 				}
-				add(protocol.Source{Kind: kind, Container: c.Name, Database: c.EnvVar("POSTGRES_DB"), User: user,
+				db := c.EnvVar("POSTGRES_DB")
+				if db == "" {
+					db = user // the official image creates a database named after the user
+				}
+				add(protocol.Source{Kind: kind, Container: c.Name, Database: db, User: user,
 					Version: dbVersion(ctx, c, kind), Image: c.Image})
 				continue
 			case protocol.SourceMySQL, protocol.SourceMongo, protocol.SourceRedis:

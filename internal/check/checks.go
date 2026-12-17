@@ -310,7 +310,7 @@ func checkExposedPorts(e *Env) []protocol.Finding {
 
 func webRoots() []string {
 	roots := map[string]bool{"/var/www": true, "/usr/share/nginx/html": true, "/srv/www": true}
-	re := regexp.MustCompile(`(?m)^\s*root\s+([^;]+);`)
+	re := regexp.MustCompile(`(?m)(?:^|[{;]|\s)root\s+([^;\s]+)\s*;`)
 	for _, dir := range []string{"/etc/nginx/sites-enabled", "/etc/nginx/conf.d"} {
 		entries, _ := os.ReadDir(sys.Path(dir))
 		for _, e := range entries {
