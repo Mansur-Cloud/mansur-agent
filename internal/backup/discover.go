@@ -93,12 +93,15 @@ func Discover(ctx context.Context) []protocol.Source {
 				if user == "" {
 					user = "postgres"
 				}
-				db := c.EnvVar("POSTGRES_DB")
-				if db == "" {
-					db = user // the official image creates a database named after the user
+				def := c.EnvVar("POSTGRES_DB")
+				if def == "" {
+					def = user // the official image creates a database named after the user
 				}
-				add(protocol.Source{Kind: kind, Container: c.Name, Database: db, User: user,
-					Version: dbVersion(ctx, c, kind), Image: c.Image})
+				version := dbVersion(ctx, c, kind)
+				// every database in the container, not only POSTGRES_DB: apps often create more
+				for _, db := range pgDatabases(ctx, c, user, def) {
+					add(protocol.Source{Kind: kind, Container: c.Name, Database: db, User: user, Version: version, Image: c.Image})
+				}
 				continue
 			case protocol.SourceMySQL, protocol.SourceMongo, protocol.SourceRedis:
 				add(protocol.Source{Kind: kind, Container: c.Name, Version: dbVersion(ctx, c, kind), Image: c.Image})
@@ -152,4 +155,29 @@ func dbVersion(ctx context.Context, c docker.Container, kind string) string {
 		}
 	}
 	return imageTag(c.Image)
+}
+
+// pgDatabases lists the non-template databases of a Postgres container. Inside the
+// official image local socket connections are trusted, so no password is needed. On any
+// error it falls back to the default database. "postgres" is skipped unless it is the
+// default one (it is usually empty).
+func pgDatabases(ctx context.Context, c docker.Container, user, def string) []string {
+	out, err := sys.Run(ctx, 15*time.Second, "docker", "exec", c.Name, "psql", "-U", user, "-d", def, "-Atc",
+		"SELECT datname FROM pg_database WHERE NOT datistemplate AND datallowconn ORDER BY datname")
+	if err != nil {
+		return []string{def}
+	}
+	return parsePgDatabases(out, def)
+}
+
+func parsePgDatabases(out, def string) []string {
+	dbs := []string{def}
+	for _, line := range strings.Split(out, "\n") {
+		db := strings.TrimSpace(line)
+		if db == "" || db == def || db == "postgres" {
+			continue
+		}
+		dbs = append(dbs, db)
+	}
+	return dbs
 }

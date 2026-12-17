@@ -95,12 +95,13 @@ type BackupConfig struct {
 	Sources           []Source  `json:"sources"`
 	Excludes          []string  `json:"excludes"`
 	Retention         Retention `json:"retention"`
-	// RestoreTestEveryDays: full restore test (whole latest snapshot). 30 on every plan.
+	// RestoreTestEveryDays: full restore test (the whole latest snapshot downloaded from storage).
 	RestoreTestEveryDays int `json:"restore_test_every_days"`
-	// QuickTestEveryDays: quick test between full ones: restore only the database dumps,
-	// load them into throwaway containers, and read CheckDataPercent of the repository
-	// data with restic check. 0 = off (free), 7 on paid. A full weekly test reads the whole
-	// snapshot every week, and egress costs more than storage (docs/s3-providers.md).
+	// QuickTestEveryDays: quick test between full ones, with no download from storage:
+	// the fresh dumps are loaded into throwaway containers on the server right after
+	// dumping, before upload, then restic check reads CheckDataPercent of the repository
+	// data (0 = structure only). Downloading the whole snapshot every week costs more in
+	// egress than the storage itself (ADR-018, docs/s3-providers.md).
 	QuickTestEveryDays int `json:"quick_test_every_days,omitempty"`
 	CheckDataPercent   int `json:"check_data_percent,omitempty"`
 }
@@ -222,9 +223,12 @@ type BackupResult struct {
 	FinishedAt time.Time `json:"finished_at"`
 	BytesAdded int64     `json:"bytes_added"`
 	BytesTotal int64     `json:"bytes_total"`
-	Sources    []string  `json:"sources"`
-	Error      string    `json:"error,omitempty"`
-	Trigger    string    `json:"trigger"` // schedule / command / pre_update
+	// RepoBytes: the server's whole repository in storage after deduplication and
+	// compression (restic stats raw-data). This is what we pay the S3 provider for.
+	RepoBytes int64    `json:"repo_bytes,omitempty"`
+	Sources   []string `json:"sources"`
+	Error     string   `json:"error,omitempty"`
+	Trigger   string   `json:"trigger"` // schedule / command / pre_update
 }
 
 // RestoreTestResult is Event.Data for EventRestoreTest.

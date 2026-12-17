@@ -177,11 +177,27 @@ func StagingDir() string { return filepath.Join(state.VarDir, "dumps") }
 
 // Run performs one backup: dump databases, then one restic snapshot of dumps + files + configs.
 func Run(ctx context.Context, cfg protocol.BackupConfig, trigger string) protocol.BackupResult {
+	res, _ := run(ctx, cfg, trigger, false)
+	return res
+}
+
+// RunVerified is Run plus the quick restore test: each fresh dump is loaded into a
+// throwaway container before it is uploaded (no download from storage), and after the
+// upload restic check reads cfg.CheckDataPercent of the repository data.
+func RunVerified(ctx context.Context, cfg protocol.BackupConfig, trigger string) (protocol.BackupResult, protocol.RestoreTestResult) {
+	return run(ctx, cfg, trigger, true)
+}
+
+func run(ctx context.Context, cfg protocol.BackupConfig, trigger string, verify bool) (protocol.BackupResult, protocol.RestoreTestResult) {
 	res := protocol.BackupResult{StartedAt: time.Now().UTC(), Trigger: trigger}
-	fail := func(err error) protocol.BackupResult {
+	rt := protocol.RestoreTestResult{Kind: protocol.RestoreTestQuick}
+	rtStart := time.Now()
+	var rtProblems []string
+	fail := func(err error) (protocol.BackupResult, protocol.RestoreTestResult) {
 		res.FinishedAt = time.Now().UTC()
 		res.Error = err.Error()
-		return res
+		rt.Error = "бэкап не удался: " + err.Error()
+		return res, rt
 	}
 	r, err := NewRestic(cfg)
 	if err != nil {
@@ -209,6 +225,10 @@ func Run(ctx context.Context, cfg protocol.BackupConfig, trigger string) protoco
 		default:
 			if err := Dump(ctx, s, staging); err != nil {
 				dumpErrs = append(dumpErrs, fmt.Sprintf("%s: %v", s.Key(), err))
+			} else if verify {
+				if err := verifyDump(ctx, s, filepath.Join(staging, DumpFileName(s)), &rt); err != nil {
+					rtProblems = append(rtProblems, fmt.Sprintf("%s: %v", s.Key(), err))
+				}
 			}
 		}
 	}
@@ -224,13 +244,48 @@ func Run(ctx context.Context, cfg protocol.BackupConfig, trigger string) protoco
 	if err != nil {
 		return fail(err)
 	}
+	if size, err := r.RepoSize(ctx); err == nil {
+		res.RepoBytes = size
+	}
+	rt.SnapshotID = res.SnapshotID
+	if verify {
+		if err := r.Check(ctx, cfg.CheckDataPercent); err != nil {
+			rtProblems = append(rtProblems, "проверка целостности хранилища: "+err.Error())
+		} else {
+			rt.DataChecked = cfg.CheckDataPercent
+		}
+		rt.DurationS = int(time.Since(rtStart).Seconds())
+		if len(rtProblems) > 0 {
+			rt.Error = strings.Join(rtProblems, "; ")
+		} else {
+			rt.OK = len(dumpErrs) == 0
+		}
+	}
 	if len(dumpErrs) > 0 {
 		// files are saved, but a database is not: this is a failed backup for the user
 		res.Error = "не удалось сделать дамп: " + strings.Join(dumpErrs, "; ")
-		return res
+		if rt.Error == "" {
+			rt.Error = res.Error
+		}
+		return res, rt
 	}
 	res.OK = true
-	return res
+	return res, rt
+}
+
+// RepoSize returns the repository size in storage (deduplicated, compressed).
+func (r *Restic) RepoSize(ctx context.Context) (int64, error) {
+	out, err := r.run(ctx, "stats", "--mode", "raw-data", "--json")
+	if err != nil {
+		return 0, err
+	}
+	var st struct {
+		TotalSize int64 `json:"total_size"`
+	}
+	if err := json.Unmarshal([]byte(out), &st); err != nil {
+		return 0, err
+	}
+	return st.TotalSize, nil
 }
 
 // Restore restores a snapshot next to current data, never on top (tech doc 5.6).

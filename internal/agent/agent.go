@@ -320,8 +320,28 @@ func (a *Agent) runBackup(ctx context.Context, trigger string) protocol.BackupRe
 	a.opMu.Lock()
 	defer a.opMu.Unlock()
 	cfg := a.Config()
-	slog.Info("backup started", "trigger", trigger)
-	res := backup.Run(ctx, cfg.Backup, trigger)
+	loc := a.getLocal()
+	// first backup -> immediate full restore test: the "aha" moment within 15 minutes (tech doc 10.1)
+	days := cfg.Backup.RestoreTestEveryDays
+	if days == 0 {
+		days = 30
+	}
+	fullDue := loc.LastRestoreTestAt.IsZero() || time.Since(loc.LastRestoreTestAt) > time.Duration(days)*24*time.Hour
+	lastAny := loc.LastRestoreTestAt
+	if loc.LastQuickTestAt.After(lastAny) {
+		lastAny = loc.LastQuickTestAt
+	}
+	quickDue := !fullDue && cfg.Backup.QuickTestEveryDays > 0 &&
+		time.Since(lastAny) > time.Duration(cfg.Backup.QuickTestEveryDays)*24*time.Hour
+
+	slog.Info("backup started", "trigger", trigger, "quick_test", quickDue)
+	var res protocol.BackupResult
+	var quick protocol.RestoreTestResult
+	if quickDue {
+		res, quick = backup.RunVerified(ctx, cfg.Backup, trigger)
+	} else {
+		res = backup.Run(ctx, cfg.Backup, trigger)
+	}
 	a.saveLocal(func(s *localState) {
 		s.LastBackupAt = time.Now()
 		s.LastBackupOK = res.OK
@@ -333,25 +353,14 @@ func (a *Agent) runBackup(ctx context.Context, trigger string) protocol.BackupRe
 	a.EmitNow(protocol.Event{Kind: protocol.EventBackupFinished, Data: data, Message: res.Error})
 	slog.Info("backup finished", "ok", res.OK, "snapshot", res.SnapshotID, "err", res.Error)
 	if !res.OK {
-		return res
-	}
-	loc := a.getLocal()
-	// first backup -> immediate restore test: the "aha" moment within 15 minutes (tech doc 10.1)
-	days := cfg.Backup.RestoreTestEveryDays
-	if days == 0 {
-		days = 30
-	}
-	full := time.Duration(days) * 24 * time.Hour
-	quick := time.Duration(cfg.Backup.QuickTestEveryDays) * 24 * time.Hour
-	lastAny := loc.LastRestoreTestAt
-	if loc.LastQuickTestAt.After(lastAny) {
-		lastAny = loc.LastQuickTestAt
+		return res // a failed backup is its own incident; the quick test is retried next night
 	}
 	switch {
-	case loc.LastRestoreTestAt.IsZero() || time.Since(loc.LastRestoreTestAt) > full:
-		a.restoreTestLocked(ctx, cfg, protocol.RestoreTestFull)
-	case quick > 0 && time.Since(lastAny) > quick:
-		a.restoreTestLocked(ctx, cfg, protocol.RestoreTestQuick)
+	case fullDue:
+		a.restoreTestLocked(ctx, cfg)
+	case quickDue:
+		a.saveLocal(func(s *localState) { s.LastQuickTestAt = time.Now() })
+		a.emitRestoreTest(quick)
 	}
 	if time.Since(loc.LastForgetAt) > 7*24*time.Hour {
 		r, err := backup.NewRestic(cfg.Backup)
@@ -366,20 +375,19 @@ func (a *Agent) runBackup(ctx context.Context, trigger string) protocol.BackupRe
 	return res
 }
 
-func (a *Agent) restoreTestLocked(ctx context.Context, cfg protocol.AgentConfig, kind string) protocol.RestoreTestResult {
-	slog.Info("restore test started", "kind", kind)
-	rt := backup.RestoreTest(ctx, cfg.Backup, a.getLocal().LastBackupBytes, kind)
-	a.saveLocal(func(s *localState) {
-		if kind == protocol.RestoreTestQuick {
-			s.LastQuickTestAt = time.Now()
-		} else {
-			s.LastRestoreTestAt = time.Now()
-		}
-	})
+// restoreTestLocked runs the full restore test (downloads the latest snapshot).
+func (a *Agent) restoreTestLocked(ctx context.Context, cfg protocol.AgentConfig) protocol.RestoreTestResult {
+	slog.Info("full restore test started")
+	rt := backup.RestoreTest(ctx, cfg.Backup, a.getLocal().LastBackupBytes)
+	a.saveLocal(func(s *localState) { s.LastRestoreTestAt = time.Now() })
+	a.emitRestoreTest(rt)
+	return rt
+}
+
+func (a *Agent) emitRestoreTest(rt protocol.RestoreTestResult) {
 	data, _ := json.Marshal(rt)
 	a.EmitNow(protocol.Event{Kind: protocol.EventRestoreTest, Data: data, Message: rt.Error})
-	slog.Info("restore test finished", "ok", rt.OK, "tables", rt.TablesChecked, "err", rt.Error)
-	return rt
+	slog.Info("restore test finished", "kind", rt.Kind, "ok", rt.OK, "tables", rt.TablesChecked, "err", rt.Error)
 }
 
 // discoverLoop proposes a backup plan and re-proposes when new databases appear.

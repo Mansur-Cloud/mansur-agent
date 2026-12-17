@@ -24,44 +24,46 @@ func TestBackupRestoreTestRestore(t *testing.T) {
 		repo = "s3:http://127.0.0.1:9000/mansur-it/a1/s1"
 	}
 	sources := backup.Discover(ctx)
-	var pg *protocol.Source
-	for i, s := range sources {
+	var pgs []protocol.Source
+	for _, s := range sources {
 		if s.Kind == protocol.SourcePostgres && s.Container == "mansur-it-db" {
-			pg = &sources[i]
+			pgs = append(pgs, s)
 		}
 	}
-	if pg == nil {
-		t.Fatalf("postgres container not discovered: %+v", sources)
-	}
-	if pg.Database != "shop" || pg.User != "shop" {
-		t.Errorf("discovered %+v", *pg)
+	// run.sh creates "shop" (POSTGRES_DB default) and a second database "analytics"
+	if len(pgs) != 2 || pgs[0].Database != "shop" || pgs[1].Database != "analytics" || pgs[0].User != "shop" {
+		t.Fatalf("postgres databases discovered: %+v (all sources %+v)", pgs, sources)
 	}
 	files := t.TempDir()
 	_ = os.WriteFile(filepath.Join(files, "upload.txt"), []byte("user upload"), 0o644)
 
 	cfg := protocol.BackupConfig{Enabled: true, Confirmed: true, Repository: repo,
 		S3AccessKeyID: "mansur", S3SecretAccessKey: "mansur-secret",
-		Sources: []protocol.Source{*pg, {Kind: protocol.SourcePath, Path: files}}}
+		Sources: []protocol.Source{pgs[0], pgs[1], {Kind: protocol.SourcePath, Path: files}}}
 
 	res := backup.Run(ctx, cfg, "test")
 	if !res.OK {
 		t.Fatalf("backup failed: %s", res.Error)
 	}
-	rt := backup.RestoreTest(ctx, cfg, res.BytesTotal, protocol.RestoreTestFull)
-	if !rt.OK {
-		t.Fatalf("restore test failed: %s", rt.Error)
+	if res.RepoBytes <= 0 {
+		t.Errorf("repository size not reported: %+v", res)
 	}
-	if rt.Databases != 1 || rt.TablesChecked < 1 || rt.RowsChecked < 1000 {
+	rt := backup.RestoreTest(ctx, cfg, res.BytesTotal)
+	if !rt.OK || rt.Kind != protocol.RestoreTestFull {
+		t.Fatalf("restore test failed: %+v", rt)
+	}
+	if rt.Databases != 2 || rt.TablesChecked < 2 || rt.RowsChecked < 1000 {
 		t.Errorf("restore test counted too little: %+v", rt)
 	}
-	// quick test: only the dumps are restored, plus a sampled data check
+	// quick test: dumps are verified locally before upload, then a sampled data check
 	cfg.CheckDataPercent = 10
-	qt := backup.RestoreTest(ctx, cfg, res.BytesTotal, protocol.RestoreTestQuick)
-	if !qt.OK || qt.Kind != protocol.RestoreTestQuick || qt.Databases != 1 || qt.RowsChecked != rt.RowsChecked || qt.DataChecked != 10 {
-		t.Fatalf("quick test: %+v", qt)
+	res2, qt := backup.RunVerified(ctx, cfg, "test")
+	if !res2.OK {
+		t.Fatalf("verified backup failed: %s", res2.Error)
 	}
-	if qt.BytesRestored >= rt.BytesRestored {
-		t.Errorf("quick test restored %d bytes, full %d: files were not skipped", qt.BytesRestored, rt.BytesRestored)
+	if !qt.OK || qt.Kind != protocol.RestoreTestQuick || qt.Databases != 2 || qt.RowsChecked != rt.RowsChecked ||
+		qt.DataChecked != 10 || qt.SnapshotID != res2.SnapshotID || qt.BytesRestored != 0 {
+		t.Fatalf("quick test: %+v", qt)
 	}
 	target, err := backup.Restore(ctx, cfg, protocol.RestoreArgs{SnapshotID: res.SnapshotID})
 	if err != nil {

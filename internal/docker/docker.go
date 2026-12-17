@@ -32,6 +32,7 @@ type Container struct {
 	Ports         []Port
 	ComposeDir    string
 	ComposeFiles  string
+	Labels        map[string]string
 }
 
 type Mount struct {
@@ -97,7 +98,7 @@ func List(ctx context.Context) ([]Container, error) {
 	for _, r := range raw {
 		c := Container{ID: r.ID, Name: strings.TrimPrefix(r.Name, "/"), Image: r.Config.Image, State: r.State.Status,
 			ExitCode: r.State.ExitCode, RestartPolicy: r.HostConfig.RestartPolicy.Name, Env: r.Config.Env, Mounts: r.Mounts,
-			ComposeDir: r.Config.Labels["com.docker.compose.project.working_dir"], ComposeFiles: r.Config.Labels["com.docker.compose.project.config_files"]}
+			ComposeDir: r.Config.Labels["com.docker.compose.project.working_dir"], ComposeFiles: r.Config.Labels["com.docker.compose.project.config_files"], Labels: r.Config.Labels}
 		if r.State.Health != nil {
 			c.Health = r.State.Health.Status
 		}
