@@ -41,7 +41,7 @@ func TestSSHRootPassword(t *testing.T) {
 	}
 	// drop-in wins (first value), as on Ubuntu with Include at the top
 	fakeRoot(t, map[string]string{
-		"/etc/ssh/sshd_config":                  "PermitRootLogin yes\nPasswordAuthentication yes\n",
+		"/etc/ssh/sshd_config":                 "PermitRootLogin yes\nPasswordAuthentication yes\n",
 		"/etc/ssh/sshd_config.d/50-cloud.conf": "PasswordAuthentication no\n",
 	})
 	if fs := checkSSH(&Env{Ctx: context.Background()}); len(fs) != 0 {
