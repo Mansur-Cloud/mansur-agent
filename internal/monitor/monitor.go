@@ -423,11 +423,26 @@ func (m *Monitor) memory(ctx context.Context) {
 // SSL: daily, < 14 days
 
 func (m *Monitor) ssl(ctx context.Context) {
-	for _, p := range check.CertFiles() {
-		name, until, err := check.CertExpiry(p)
-		if err != nil {
-			continue
+	expiry := map[string]time.Time{}
+	// by domain: the certificate the server actually presents (any issuer, any proxy)
+	var urls []string
+	for _, hc := range m.Config().HTTPChecks {
+		urls = append(urls, hc.URL)
+	}
+	for _, d := range check.Domains(ctx, urls) {
+		if until, err := check.CertExpiryByDomain(ctx, d); err == nil {
+			expiry[d] = until
 		}
+	}
+	// certificate files not reachable by a domain (e.g. a service on another port)
+	for _, p := range check.CertFiles() {
+		if name, until, err := check.CertExpiry(p); err == nil {
+			if _, ok := expiry[name]; !ok {
+				expiry[name] = until
+			}
+		}
+	}
+	for name, until := range expiry {
 		key := "ssl:" + name
 		left := time.Until(until)
 		switch {

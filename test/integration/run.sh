@@ -35,5 +35,7 @@ docker run -d --name mansur-it-db -e POSTGRES_USER=shop -e POSTGRES_PASSWORD=x "
 for i in $(seq 60); do docker exec mansur-it-db psql -U shop -d shop -c 'select 1' >/dev/null 2>&1 && break; sleep 1; done
 docker exec mansur-it-db psql -U shop -d shop -qc \
   "create table orders(id serial primary key, total int); insert into orders(total) select g from generate_series(1,1000) g;"
+docker exec mansur-it-db psql -U shop -d shop -qc "create database analytics"
+docker exec mansur-it-db psql -U shop -d analytics -qc "create table visits(id serial primary key); insert into visits default values;"
 
 go test -tags integration -count=1 -v ./test/integration/...

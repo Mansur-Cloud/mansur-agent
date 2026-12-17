@@ -132,7 +132,7 @@ func (a *Agent) run(ctx context.Context, c protocol.Command) protocol.CommandRes
 	case protocol.CmdBackupVerify:
 		a.opMu.Lock()
 		defer a.opMu.Unlock()
-		rt := a.restoreTestLocked(ctx, a.Config(), protocol.RestoreTestFull)
+		rt := a.restoreTestLocked(ctx, a.Config())
 		if !rt.OK {
 			return fail(errors.New(rt.Error))
 		}
