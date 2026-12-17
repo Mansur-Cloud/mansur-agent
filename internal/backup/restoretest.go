@@ -219,7 +219,7 @@ func verifySQLDump(ctx context.Context, s protocol.Source, file string) (int, in
 	tables, _ := strconv.Atoi(strings.TrimSpace(out))
 	if err != nil || tables == 0 {
 		if loadErr != nil {
-			return 0, 0, fmt.Errorf("дамп не загрузился: %v", loadErr)
+			return 0, 0, fmt.Errorf("дамп не загрузился: %w", loadErr)
 		}
 		return 0, 0, errors.New("после восстановления в базе нет таблиц")
 	}

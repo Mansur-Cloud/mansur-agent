@@ -153,7 +153,7 @@ func DeviceOf(path string) (uint64, error) {
 	if err := syscall.Stat(path, &st); err != nil {
 		return 0, err
 	}
-	return uint64(st.Dev), nil
+	return st.Dev, nil
 }
 
 func Uptime() time.Duration {

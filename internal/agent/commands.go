@@ -219,9 +219,10 @@ func (a *Agent) run(ctx context.Context, c protocol.Command) protocol.CommandRes
 		return ok("updated to " + args.Version)
 
 	case protocol.CmdAgentUninstall:
+		bg := context.WithoutCancel(ctx) // must outlive the command handler
 		go func() {
 			time.Sleep(3 * time.Second) // let the result reach the server first
-			_ = Uninstall(context.Background())
+			_ = Uninstall(bg)
 		}()
 		return ok("uninstalling")
 	}

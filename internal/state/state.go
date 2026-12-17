@@ -53,7 +53,7 @@ func LoadIdentity() (*Identity, error) {
 		return nil, err
 	}
 	if id.AgentKey == "" || id.API == "" {
-		return nil, errors.New("agent.yaml is incomplete: run mansur connect --token ...")
+		return nil, errors.New("agent.yaml is incomplete: run mansur connect --token <token>")
 	}
 	return &id, nil
 }
