@@ -25,7 +25,7 @@ import (
 )
 
 // DocsBase is where "how to fix" articles live; set at build time.
-var DocsBase = "https://mansur.example/docs/"
+var DocsBase = "https://mansurcloud.ru/docs/"
 
 // Env is what checks share: collected once per run.
 type Env struct {

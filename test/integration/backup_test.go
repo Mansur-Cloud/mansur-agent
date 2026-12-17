@@ -47,12 +47,21 @@ func TestBackupRestoreTestRestore(t *testing.T) {
 	if !res.OK {
 		t.Fatalf("backup failed: %s", res.Error)
 	}
-	rt := backup.RestoreTest(ctx, cfg, res.BytesTotal)
+	rt := backup.RestoreTest(ctx, cfg, res.BytesTotal, protocol.RestoreTestFull)
 	if !rt.OK {
 		t.Fatalf("restore test failed: %s", rt.Error)
 	}
 	if rt.Databases != 1 || rt.TablesChecked < 1 || rt.RowsChecked < 1000 {
 		t.Errorf("restore test counted too little: %+v", rt)
+	}
+	// quick test: only the dumps are restored, plus a sampled data check
+	cfg.CheckDataPercent = 10
+	qt := backup.RestoreTest(ctx, cfg, res.BytesTotal, protocol.RestoreTestQuick)
+	if !qt.OK || qt.Kind != protocol.RestoreTestQuick || qt.Databases != 1 || qt.RowsChecked != rt.RowsChecked || qt.DataChecked != 10 {
+		t.Fatalf("quick test: %+v", qt)
+	}
+	if qt.BytesRestored >= rt.BytesRestored {
+		t.Errorf("quick test restored %d bytes, full %d: files were not skipped", qt.BytesRestored, rt.BytesRestored)
 	}
 	target, err := backup.Restore(ctx, cfg, protocol.RestoreArgs{SnapshotID: res.SnapshotID})
 	if err != nil {

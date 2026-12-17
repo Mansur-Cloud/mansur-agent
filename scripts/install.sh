@@ -11,7 +11,7 @@
 # Remove everything with: sudo mansur uninstall
 set -eu
 
-MANSUR_API="${MANSUR_API:-https://api.mansur.example}"
+MANSUR_API="${MANSUR_API:-https://api.mansurcloud.ru}"
 MANSUR_UTM_SOURCE="${MANSUR_UTM_SOURCE:-}"
 MANSUR_UTM_MEDIUM="${MANSUR_UTM_MEDIUM:-}"
 MANSUR_UTM_CAMPAIGN="${MANSUR_UTM_CAMPAIGN:-}"

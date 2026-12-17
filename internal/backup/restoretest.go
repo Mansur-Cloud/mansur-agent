@@ -22,9 +22,16 @@ import (
 //  1. take the latest snapshot; 2. restore it into a temp dir;
 //  3. load each Postgres/MySQL dump into a throwaway container of the same version and
 //     count rows in the biggest tables; 4. report; 5. delete everything.
-func RestoreTest(ctx context.Context, cfg protocol.BackupConfig, lastBackupBytes int64) protocol.RestoreTestResult {
+//
+// The quick kind restores only the database dumps (usually a small part of the snapshot),
+// runs step 3 on them, and reads CheckDataPercent of the repository data with restic check.
+func RestoreTest(ctx context.Context, cfg protocol.BackupConfig, lastBackupBytes int64, kind string) protocol.RestoreTestResult {
 	start := time.Now()
-	var res protocol.RestoreTestResult
+	quick := kind == protocol.RestoreTestQuick
+	res := protocol.RestoreTestResult{Kind: protocol.RestoreTestFull}
+	if quick {
+		res.Kind = protocol.RestoreTestQuick
+	}
 	done := func(err error) protocol.RestoreTestResult {
 		res.DurationS = int(time.Since(start).Seconds())
 		if err != nil {
@@ -50,7 +57,7 @@ func RestoreTest(ctx context.Context, cfg protocol.BackupConfig, lastBackupBytes
 	base := filepath.Join(state.VarDir, "restore-test")
 	_ = os.MkdirAll(base, 0o700)
 	// Not enough space is reported, not silently skipped (tech doc 5.5).
-	if d, err := sys.Disk(base); err == nil && lastBackupBytes > 0 && d.FreeBytes < uint64(float64(lastBackupBytes)*2.2) {
+	if d, err := sys.Disk(base); err == nil && !quick && lastBackupBytes > 0 && d.FreeBytes < uint64(float64(lastBackupBytes)*2.2) {
 		return done(fmt.Errorf("не хватает места для проверки восстановления: свободно %d МБ, нужно около %d МБ",
 			d.FreeBytes>>20, uint64(float64(lastBackupBytes)*2.2)>>20))
 	}
@@ -60,8 +67,14 @@ func RestoreTest(ctx context.Context, cfg protocol.BackupConfig, lastBackupBytes
 	}
 	defer os.RemoveAll(dir)
 
-	if err := r.Restore(ctx, snap.ID, dir, ""); err != nil {
-		return done(err)
+	include := ""
+	if quick {
+		include = StagingDir()
+	}
+	if !quick || hasDumps(cfg.Sources) {
+		if err := r.Restore(ctx, snap.ID, dir, include); err != nil {
+			return done(err)
+		}
 	}
 	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {
@@ -72,7 +85,7 @@ func RestoreTest(ctx context.Context, cfg protocol.BackupConfig, lastBackupBytes
 		}
 		return nil
 	})
-	if res.FilesRestored == 0 {
+	if res.FilesRestored == 0 && (!quick || hasDumps(cfg.Sources)) {
 		return done(errors.New("снимок восстановился пустым"))
 	}
 
@@ -102,6 +115,13 @@ func RestoreTest(ctx context.Context, cfg protocol.BackupConfig, lastBackupBytes
 			} else {
 				res.Databases++
 			}
+		}
+	}
+	if quick && cfg.CheckDataPercent > 0 {
+		if err := r.Check(ctx, cfg.CheckDataPercent); err != nil {
+			problems = append(problems, "проверка целостности хранилища: "+err.Error())
+		} else {
+			res.DataChecked = cfg.CheckDataPercent
 		}
 	}
 	if len(problems) > 0 {
@@ -219,4 +239,15 @@ func verifySQLDump(ctx context.Context, s protocol.Source, file string) (int, in
 		}
 	}
 	return tables, rows, nil
+}
+
+// hasDumps reports whether the plan has sources that produce dump files.
+func hasDumps(sources []protocol.Source) bool {
+	for _, s := range sources {
+		switch s.Kind {
+		case protocol.SourcePostgres, protocol.SourceMySQL, protocol.SourceMongo, protocol.SourceRedis:
+			return true
+		}
+	}
+	return false
 }

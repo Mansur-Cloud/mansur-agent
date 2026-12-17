@@ -142,8 +142,13 @@ func (r *Restic) Restore(ctx context.Context, snapshot, target, include string) 
 	return err
 }
 
-func (r *Restic) Check(ctx context.Context) error {
-	_, err := r.run(ctx, "check", "--read-data-subset=2%")
+// Check verifies the repository structure and reads percent% of the pack files.
+func (r *Restic) Check(ctx context.Context, percent int) error {
+	args := []string{"check"}
+	if percent > 0 {
+		args = append(args, fmt.Sprintf("--read-data-subset=%d%%", min(percent, 100)))
+	}
+	_, err := r.run(ctx, args...)
 	return err
 }
 
