@@ -1,0 +1,50 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - run: go vet ./...
+      - run: go test -race ./...
+      - uses: golangci/golangci-lint-action@v6
+        with: {version: latest}
+      - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - run: sh -n scripts/install.sh
+
+  # The one test that is mandatory from day one (tech doc 8.4): a real Postgres in Docker,
+  # a real S3 (MinIO), the agent backs up, restores and verifies. No green test, no release.
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - run: sudo test/integration/run.sh
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, integration]
+    runs-on: ubuntu-latest
+    permissions: {contents: write, id-token: write}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - uses: sigstore/cosign-installer@v3
+      - uses: goreleaser/goreleaser-action@v6
+        with: {version: "~> v2", args: release --clean}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MANSUR_API: ${{ vars.MANSUR_API }}
+          MANSUR_BOT: ${{ vars.MANSUR_BOT }}
+          MANSUR_DOCS: ${{ vars.MANSUR_DOCS }}
+          RELEASE_PUBLIC_KEY: ${{ vars.RELEASE_PUBLIC_KEY }}

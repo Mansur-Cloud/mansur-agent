@@ -1,0 +1,36 @@
+# Release: git tag v0.1.0 && git push --tags (tech doc 8.4)
+version: 2
+project_name: mansur
+builds:
+  - id: mansur
+    main: ./cmd/mansur
+    binary: mansur
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w
+      - -X main.version={{ .Version }}
+      - -X main.defaultAPI={{ .Env.MANSUR_API }}
+      - -X main.botName={{ .Env.MANSUR_BOT }}
+      - -X github.com/ostup17/mansur-agent/internal/agent.ReleasePublicKey={{ .Env.RELEASE_PUBLIC_KEY }}
+      - -X github.com/ostup17/mansur-agent/internal/check.DocsBase={{ .Env.MANSUR_DOCS }}
+archives:
+  - formats: [tar.gz]
+    name_template: "mansur_linux_{{ .Arch }}"
+    files: [LICENSE, README.md]
+checksum:
+  name_template: checksums.txt
+# cosign keyless signature of checksums.txt (ADR-013): anyone can verify with cosign
+signs:
+  - cmd: cosign
+    signature: "${artifact}.sig"
+    certificate: "${artifact}.pem"
+    args: ["sign-blob", "--yes", "--output-signature=${signature}", "--output-certificate=${certificate}", "${artifact}"]
+    artifacts: checksum
+release:
+  extra_files:
+    - glob: ./scripts/install.sh
+changelog:
+  use: github
