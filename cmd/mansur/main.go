@@ -1,0 +1,232 @@
+// mansur is one binary with two jobs (tech doc 4.2–4.3):
+//
+//	mansur check                  free read-only server audit, no signup, sends nothing without consent
+//	mansur connect --token T      enroll this server (called by install.sh)
+//	mansur agent                  the service (mansur-agent.service)
+//	mansur backup key             print the backup encryption key (save it somewhere safe)
+//	mansur uninstall              remove the agent; backups in S3 stay yours
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/term"
+
+	"github.com/ostup17/mansur-agent/internal/agent"
+	"github.com/ostup17/mansur-agent/internal/check"
+	"github.com/ostup17/mansur-agent/internal/client"
+	"github.com/ostup17/mansur-agent/internal/docker"
+	"github.com/ostup17/mansur-agent/internal/state"
+	"github.com/ostup17/mansur-agent/internal/sys"
+	"github.com/ostup17/mansur-agent/protocol"
+)
+
+// Set at build time (-ldflags -X).
+var (
+	version    = "dev"
+	defaultAPI = "https://api.mansur.example"
+	botName    = "mansur_bot"
+)
+
+func api() string {
+	if v := os.Getenv("MANSUR_API"); v != "" {
+		return v
+	}
+	return defaultAPI
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	var err error
+	switch os.Args[1] {
+	case "check":
+		err = runCheck(ctx, os.Args[2:])
+	case "connect":
+		err = runConnect(ctx, os.Args[2:])
+	case "agent":
+		err = runAgent(ctx)
+	case "backup":
+		err = runBackupCmd(os.Args[2:])
+	case "uninstall":
+		err = runUninstall(ctx)
+	case "version", "--version", "-v":
+		fmt.Println(version)
+	default:
+		usage()
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "ошибка:", err)
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	fmt.Fprintln(os.Stderr, `Использование:
+  mansur check [--share] [--json] [--yes|--no]   проверить сервер (только чтение)
+  mansur connect --token T [--observe]           подключить сервер к Mansur
+  mansur agent                                   запустить агента (systemd)
+  mansur backup key                              показать ключ шифрования бэкапов
+  mansur uninstall                               удалить агента (бэкапы в хранилище останутся)
+  mansur version`)
+	os.Exit(2)
+}
+
+func isTTY(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }
+
+func runCheck(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("check", flag.ExitOnError)
+	share := fs.Bool("share", false, "загрузить анонимный отчёт и получить ссылку")
+	asJSON := fs.Bool("json", false, "вывести JSON")
+	yes := fs.Bool("yes", false, "согласиться на отправку анонимной статистики")
+	no := fs.Bool("no", false, "не спрашивать и ничего не отправлять")
+	_ = fs.Parse(args)
+
+	if os.Geteuid() != 0 && !*asJSON {
+		fmt.Fprintln(os.Stderr, "Подсказка: с sudo проверка увидит больше (настройки SSH, журнал ядра, логи Docker).")
+	}
+	rep := check.Run(ctx)
+	anon := check.AnonID()
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(rep)
+	}
+	start := "a" + anon
+	if u := os.Getenv("MANSUR_UTM_SOURCE"); u != "" && len(u) <= 32 {
+		start += "_" + strings.Map(func(r rune) rune {
+			if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' {
+				return r
+			}
+			return -1
+		}, u)
+	}
+	botURL := "https://t.me/" + botName + "?start=" + start
+	check.Render(os.Stdout, rep, isTTY(os.Stdout) && os.Getenv("NO_COLOR") == "", botURL)
+
+	if check.TelemetryDisabled() || *no {
+		return nil
+	}
+	consent := *yes || *share
+	if !consent {
+		tty, err := os.Open("/dev/tty")
+		if err != nil {
+			return nil // no terminal to ask: send nothing
+		}
+		consent = check.AskConsent(tty, os.Stdout)
+		tty.Close()
+	}
+	if !consent {
+		return nil
+	}
+	t := check.Telemetry(rep, anon, version)
+	if *share {
+		url, err := check.Share(ctx, api(), t, rep.Findings)
+		if err != nil {
+			return fmt.Errorf("не удалось загрузить отчёт: %w", err)
+		}
+		fmt.Println("Ссылка на отчёт (без имён и путей):", url)
+		return nil
+	}
+	if err := check.SendTelemetry(ctx, api(), t); err != nil {
+		fmt.Fprintln(os.Stderr, "Статистику отправить не удалось, ничего страшного.")
+	} else {
+		fmt.Println("Спасибо!")
+	}
+	return nil
+}
+
+func runConnect(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("connect", flag.ExitOnError)
+	token := fs.String("token", "", "одноразовый токен из бота")
+	mode := fs.String("mode", protocol.ModeFull, "full или observe")
+	observe := fs.Bool("observe", false, "только наблюдать, ничего не менять")
+	apiURL := fs.String("api", api(), "адрес API")
+	_ = fs.Parse(args)
+	if *token == "" {
+		return fmt.Errorf("нужен --token: получите его в боте командой /connect")
+	}
+	if *observe {
+		*mode = protocol.ModeObserve
+	}
+	if os.Geteuid() != 0 {
+		return fmt.Errorf("нужен root: sudo mansur connect ...")
+	}
+	fp := sys.Fingerprint(version)
+	if cs, err := docker.List(ctx); err == nil {
+		for _, c := range cs {
+			if c.State == "running" {
+				fp.Containers = append(fp.Containers, protocol.Container{Name: c.Name, Image: c.Image})
+			}
+		}
+	}
+	c := client.New(*apiURL, "", version)
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	resp, err := c.Enroll(cctx, protocol.EnrollRequest{Token: *token, Mode: *mode, Fingerprint: fp, AnonID: check.AnonID()})
+	if err != nil {
+		return fmt.Errorf("регистрация не удалась: %w", err)
+	}
+	id := &state.Identity{API: *apiURL, ServerID: resp.ServerID, AgentKey: resp.AgentKey, CommandPublicKey: resp.CommandPublicKey}
+	if *mode == protocol.ModeObserve {
+		id.Overrides.ObserveOnly = true
+	}
+	if err := state.SaveIdentity(id); err != nil {
+		return err
+	}
+	if err := state.SaveConfig(&resp.Config); err != nil {
+		return err
+	}
+	if _, err := state.ResticPassword(); err != nil {
+		return err
+	}
+	fmt.Printf("Сервер подключён (id %d). Ключ шифрования бэкапов создан на этом сервере: sudo mansur backup key\n", resp.ServerID)
+	return nil
+}
+
+func runAgent(ctx context.Context) error {
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	id, err := state.LoadIdentity()
+	if err != nil {
+		return fmt.Errorf("агент не подключён: %w", err)
+	}
+	a, err := agent.New(version, id)
+	if err != nil {
+		return err
+	}
+	return a.Run(ctx)
+}
+
+func runBackupCmd(args []string) error {
+	if len(args) == 1 && args[0] == "key" {
+		key, err := state.ResticPassword()
+		if err != nil {
+			return err
+		}
+		fmt.Println("Ключ шифрования бэкапов (restic). Сохраните его в менеджер паролей:")
+		fmt.Println(key)
+		fmt.Println("Без этого ключа бэкапы не расшифровать, даже нам.")
+		return nil
+	}
+	return fmt.Errorf("использование: mansur backup key")
+}
+
+func runUninstall(ctx context.Context) error {
+	if os.Geteuid() != 0 {
+		return fmt.Errorf("нужен root: sudo mansur uninstall")
+	}
+	fmt.Println("Удаляю агента. Бэкапы в хранилище остаются вашими; ключ шифрования остаётся в /etc/mansur/restic.key.")
+	return agent.Uninstall(ctx)
+}
