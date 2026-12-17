@@ -1,0 +1,27 @@
+version: "2"
+linters:
+  exclusions:
+    rules:
+      # client.do closes the body itself and returns resp only for the status code
+      - path: internal/client/
+        linters: [bodyclose]
+  default: standard
+  enable: [bodyclose, errorlint, gosec, misspell, noctx, unconvert]
+  settings:
+    errcheck:
+      # deferred closes and writes to a terminal: nothing useful to do with the error
+      exclude-functions:
+        - (io.Closer).Close
+        - (io.ReadCloser).Close
+        - (*os.File).Close
+        - (*database/sql.Rows).Close
+        - (*database/sql.DB).Close
+        - os.RemoveAll
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+    gosec:
+      # The agent is a root system tool by design: it runs restic/docker/systemctl with
+      # arguments built from its config (never from the network, ADR-002), reads paths from
+      # its config and writes system config files that must be world-readable (0644).
+      excludes: [G104, G115, G204, G301, G302, G304, G306, G703]

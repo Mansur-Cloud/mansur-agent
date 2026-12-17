@@ -13,7 +13,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"math/rand/v2"
 	"os"
@@ -165,7 +164,7 @@ func every(ctx context.Context, d time.Duration, fn func()) {
 // backoff sleeps with jitter; returns false when ctx is done.
 func backoff(ctx context.Context, attempt int) bool {
 	d := time.Duration(1<<min(attempt, 6)) * time.Second
-	d += time.Duration(rand.IntN(1000)) * time.Millisecond
+	d += time.Duration(rand.IntN(1000)) * time.Millisecond //nolint:gosec // retry jitter
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
@@ -412,11 +411,4 @@ func (a *Agent) discoverLoop(ctx context.Context) {
 	}
 	run()
 	every(ctx, 10*time.Minute, run) // cheap: only docker inspect; re-proposes when databases appear
-}
-
-func fmtErr(err error) string {
-	if err == nil {
-		return ""
-	}
-	return fmt.Sprint(err)
 }

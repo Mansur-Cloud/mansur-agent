@@ -14,8 +14,8 @@ import (
 	"github.com/Mansur-Cloud/mansur-agent/protocol"
 )
 
-// Needs the environment from run.sh: container mansur-it-db and S3 on 127.0.0.1:9000.
-// Override the repository with MANSUR_IT_REPO (e.g. rest:http://127.0.0.1:8000/it) when S3 is not available.
+// Needs the environment from run.sh: container mansur-it-db and a restic repository in MANSUR_IT_REPO.
+// Without MANSUR_IT_REPO it expects S3 (e.g. MinIO) on 127.0.0.1:9000.
 func TestBackupRestoreTestRestore(t *testing.T) {
 	ctx := context.Background()
 	state.EtcDir, state.VarDir = t.TempDir(), t.TempDir()

@@ -10,6 +10,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -162,7 +163,7 @@ func runConnect(ctx context.Context, args []string) error {
 		*mode = protocol.ModeObserve
 	}
 	if os.Geteuid() != 0 {
-		return fmt.Errorf("нужен root: sudo mansur connect ...")
+		return errors.New("нужен root: запустите через sudo")
 	}
 	fp := sys.Fingerprint(version)
 	if cs, err := docker.List(ctx); err == nil {
