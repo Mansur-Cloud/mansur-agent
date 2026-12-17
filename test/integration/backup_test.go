@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ostup17/mansur-agent/internal/backup"
-	"github.com/ostup17/mansur-agent/internal/state"
-	"github.com/ostup17/mansur-agent/protocol"
+	"github.com/Mansur-Cloud/mansur-agent/internal/backup"
+	"github.com/Mansur-Cloud/mansur-agent/internal/state"
+	"github.com/Mansur-Cloud/mansur-agent/protocol"
 )
 
 // Needs the environment from run.sh: container mansur-it-db and S3 on 127.0.0.1:9000.

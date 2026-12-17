@@ -16,7 +16,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/ostup17/mansur-agent/protocol"
+	"github.com/Mansur-Cloud/mansur-agent/protocol"
 )
 
 var (

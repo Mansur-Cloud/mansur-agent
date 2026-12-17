@@ -21,13 +21,13 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/ostup17/mansur-agent/internal/agent"
-	"github.com/ostup17/mansur-agent/internal/check"
-	"github.com/ostup17/mansur-agent/internal/client"
-	"github.com/ostup17/mansur-agent/internal/docker"
-	"github.com/ostup17/mansur-agent/internal/state"
-	"github.com/ostup17/mansur-agent/internal/sys"
-	"github.com/ostup17/mansur-agent/protocol"
+	"github.com/Mansur-Cloud/mansur-agent/internal/agent"
+	"github.com/Mansur-Cloud/mansur-agent/internal/check"
+	"github.com/Mansur-Cloud/mansur-agent/internal/client"
+	"github.com/Mansur-Cloud/mansur-agent/internal/docker"
+	"github.com/Mansur-Cloud/mansur-agent/internal/state"
+	"github.com/Mansur-Cloud/mansur-agent/internal/sys"
+	"github.com/Mansur-Cloud/mansur-agent/protocol"
 )
 
 // Set at build time (-ldflags -X).

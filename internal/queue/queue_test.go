@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ostup17/mansur-agent/protocol"
+	"github.com/Mansur-Cloud/mansur-agent/protocol"
 )
 
 func TestQueueSurvivesRestartAndTrims(t *testing.T) {

@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ostup17/mansur-agent/internal/state"
-	"github.com/ostup17/mansur-agent/internal/sys"
-	"github.com/ostup17/mansur-agent/protocol"
+	"github.com/Mansur-Cloud/mansur-agent/internal/state"
+	"github.com/Mansur-Cloud/mansur-agent/internal/sys"
+	"github.com/Mansur-Cloud/mansur-agent/protocol"
 )
 
 // ResticBin is the pinned restic installed by install.sh (ADR-003).

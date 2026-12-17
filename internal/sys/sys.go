@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ostup17/mansur-agent/protocol"
+	"github.com/Mansur-Cloud/mansur-agent/protocol"
 )
 
 // Root lets tests point file reads at a fake filesystem.

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ostup17/mansur-agent/internal/state"
-	"github.com/ostup17/mansur-agent/protocol"
+	"github.com/Mansur-Cloud/mansur-agent/internal/state"
+	"github.com/Mansur-Cloud/mansur-agent/protocol"
 )
 
 func testAgent(t *testing.T) (*Agent, ed25519.PrivateKey) {
