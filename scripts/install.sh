@@ -17,7 +17,7 @@ MANSUR_UTM_MEDIUM="${MANSUR_UTM_MEDIUM:-}"
 MANSUR_UTM_CAMPAIGN="${MANSUR_UTM_CAMPAIGN:-}"
 MANSUR_ANON_ID="${MANSUR_ANON_ID:-}"
 MANSUR_VERSION="${MANSUR_VERSION:-latest}"
-MANSUR_REPO="${MANSUR_REPO:-ostup17/mansur-agent}"
+MANSUR_REPO="${MANSUR_REPO:-Mansur-Cloud/mansur-agent}"
 RESTIC_VERSION="0.18.1"
 
 TOKEN=""
@@ -117,7 +117,7 @@ install -d -m 0750 /var/log/mansur
 cat > /etc/systemd/system/mansur-agent.service <<'UNIT'
 [Unit]
 Description=Mansur agent (backups, checks, auto-restart)
-Documentation=https://github.com/ostup17/mansur-agent
+Documentation=https://github.com/Mansur-Cloud/mansur-agent
 After=network-online.target docker.service
 Wants=network-online.target
 

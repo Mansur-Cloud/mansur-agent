@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ostup17/mansur-agent/internal/check"
-	"github.com/ostup17/mansur-agent/internal/docker"
-	"github.com/ostup17/mansur-agent/internal/sys"
-	"github.com/ostup17/mansur-agent/protocol"
+	"github.com/Mansur-Cloud/mansur-agent/internal/check"
+	"github.com/Mansur-Cloud/mansur-agent/internal/docker"
+	"github.com/Mansur-Cloud/mansur-agent/internal/sys"
+	"github.com/Mansur-Cloud/mansur-agent/protocol"
 )
 
 type Monitor struct {

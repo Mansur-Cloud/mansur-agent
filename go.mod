@@ -1,4 +1,4 @@
-module github.com/ostup17/mansur-agent
+module github.com/Mansur-Cloud/mansur-agent
 
 go 1.26.0
 

@@ -16,12 +16,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ostup17/mansur-agent/internal/audit"
-	"github.com/ostup17/mansur-agent/internal/backup"
-	"github.com/ostup17/mansur-agent/internal/check"
-	"github.com/ostup17/mansur-agent/internal/docker"
-	"github.com/ostup17/mansur-agent/internal/sys"
-	"github.com/ostup17/mansur-agent/protocol"
+	"github.com/Mansur-Cloud/mansur-agent/internal/audit"
+	"github.com/Mansur-Cloud/mansur-agent/internal/backup"
+	"github.com/Mansur-Cloud/mansur-agent/internal/check"
+	"github.com/Mansur-Cloud/mansur-agent/internal/docker"
+	"github.com/Mansur-Cloud/mansur-agent/internal/sys"
+	"github.com/Mansur-Cloud/mansur-agent/protocol"
 )
 
 // ReleasePublicKey verifies agent.update binaries (base64 ed25519), set at build time.

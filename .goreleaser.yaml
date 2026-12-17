@@ -14,8 +14,8 @@ builds:
       - -X main.version={{ .Version }}
       - -X main.defaultAPI={{ .Env.MANSUR_API }}
       - -X main.botName={{ .Env.MANSUR_BOT }}
-      - -X github.com/ostup17/mansur-agent/internal/agent.ReleasePublicKey={{ .Env.RELEASE_PUBLIC_KEY }}
-      - -X github.com/ostup17/mansur-agent/internal/check.DocsBase={{ .Env.MANSUR_DOCS }}
+      - -X github.com/Mansur-Cloud/mansur-agent/internal/agent.ReleasePublicKey={{ .Env.RELEASE_PUBLIC_KEY }}
+      - -X github.com/Mansur-Cloud/mansur-agent/internal/check.DocsBase={{ .Env.MANSUR_DOCS }}
 archives:
   - formats: [tar.gz]
     name_template: "mansur_linux_{{ .Arch }}"
