@@ -95,8 +95,14 @@ type BackupConfig struct {
 	Sources           []Source  `json:"sources"`
 	Excludes          []string  `json:"excludes"`
 	Retention         Retention `json:"retention"`
-	// RestoreTestEveryDays: 30 on free, 7 on paid.
+	// RestoreTestEveryDays: full restore test (whole latest snapshot). 30 on every plan.
 	RestoreTestEveryDays int `json:"restore_test_every_days"`
+	// QuickTestEveryDays: quick test between full ones: restore only the database dumps,
+	// load them into throwaway containers, and read CheckDataPercent of the repository
+	// data with restic check. 0 = off (free), 7 on paid. A full weekly test reads the whole
+	// snapshot every week, and egress costs more than storage (docs/s3-providers.md).
+	QuickTestEveryDays int `json:"quick_test_every_days,omitempty"`
+	CheckDataPercent   int `json:"check_data_percent,omitempty"`
 }
 
 // Source kinds.
@@ -222,8 +228,16 @@ type BackupResult struct {
 }
 
 // RestoreTestResult is Event.Data for EventRestoreTest.
+// Restore test kinds.
+const (
+	RestoreTestFull  = "full"
+	RestoreTestQuick = "quick"
+)
+
 type RestoreTestResult struct {
 	OK            bool   `json:"ok"`
+	Kind          string `json:"kind,omitempty"` // full (default for old agents) / quick
+	DataChecked   int    `json:"data_checked_percent,omitempty"`
 	SnapshotID    string `json:"snapshot_id"`
 	Databases     int    `json:"databases"`
 	TablesChecked int    `json:"tables_checked"`

@@ -58,6 +58,7 @@ type localState struct {
 	LastBackupOK      bool      `json:"last_backup_ok"`
 	LastBackupBytes   int64     `json:"last_backup_bytes"`
 	LastRestoreTestAt time.Time `json:"last_restore_test_at"`
+	LastQuickTestAt   time.Time `json:"last_quick_test_at"`
 	LastForgetAt      time.Time `json:"last_forget_at"`
 	ProposalHash      string    `json:"proposal_hash"`
 	SeenCommands      []int64   `json:"seen_commands"` // replay protection
@@ -341,8 +342,17 @@ func (a *Agent) runBackup(ctx context.Context, trigger string) protocol.BackupRe
 	if days == 0 {
 		days = 30
 	}
-	if loc.LastRestoreTestAt.IsZero() || time.Since(loc.LastRestoreTestAt) > time.Duration(days)*24*time.Hour {
-		a.restoreTestLocked(ctx, cfg)
+	full := time.Duration(days) * 24 * time.Hour
+	quick := time.Duration(cfg.Backup.QuickTestEveryDays) * 24 * time.Hour
+	lastAny := loc.LastRestoreTestAt
+	if loc.LastQuickTestAt.After(lastAny) {
+		lastAny = loc.LastQuickTestAt
+	}
+	switch {
+	case loc.LastRestoreTestAt.IsZero() || time.Since(loc.LastRestoreTestAt) > full:
+		a.restoreTestLocked(ctx, cfg, protocol.RestoreTestFull)
+	case quick > 0 && time.Since(lastAny) > quick:
+		a.restoreTestLocked(ctx, cfg, protocol.RestoreTestQuick)
 	}
 	if time.Since(loc.LastForgetAt) > 7*24*time.Hour {
 		r, err := backup.NewRestic(cfg.Backup)
@@ -357,10 +367,16 @@ func (a *Agent) runBackup(ctx context.Context, trigger string) protocol.BackupRe
 	return res
 }
 
-func (a *Agent) restoreTestLocked(ctx context.Context, cfg protocol.AgentConfig) protocol.RestoreTestResult {
-	slog.Info("restore test started")
-	rt := backup.RestoreTest(ctx, cfg.Backup, a.getLocal().LastBackupBytes)
-	a.saveLocal(func(s *localState) { s.LastRestoreTestAt = time.Now() })
+func (a *Agent) restoreTestLocked(ctx context.Context, cfg protocol.AgentConfig, kind string) protocol.RestoreTestResult {
+	slog.Info("restore test started", "kind", kind)
+	rt := backup.RestoreTest(ctx, cfg.Backup, a.getLocal().LastBackupBytes, kind)
+	a.saveLocal(func(s *localState) {
+		if kind == protocol.RestoreTestQuick {
+			s.LastQuickTestAt = time.Now()
+		} else {
+			s.LastRestoreTestAt = time.Now()
+		}
+	})
 	data, _ := json.Marshal(rt)
 	a.EmitNow(protocol.Event{Kind: protocol.EventRestoreTest, Data: data, Message: rt.Error})
 	slog.Info("restore test finished", "ok", rt.OK, "tables", rt.TablesChecked, "err", rt.Error)

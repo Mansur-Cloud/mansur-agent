@@ -33,8 +33,8 @@ import (
 // Set at build time (-ldflags -X).
 var (
 	version    = "dev"
-	defaultAPI = "https://api.mansur.example"
-	botName    = "mansur_bot"
+	defaultAPI = "https://api.mansurcloud.ru"
+	botName    = "mansurcloud_bot"
 )
 
 func api() string {
