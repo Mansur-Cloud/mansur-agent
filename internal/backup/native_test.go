@@ -1,0 +1,94 @@
+package backup
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/Mansur-Cloud/mansur-agent/protocol"
+)
+
+func TestParseSS(t *testing.T) {
+	out := `LISTEN 0      244        127.0.0.1:5432       0.0.0.0:*    users:(("postgres",pid=812,fd=6))
+LISTEN 0      244            [::1]:5432          [::]:*    users:(("postgres",pid=812,fd=5))
+LISTEN 0      4096         0.0.0.0:8080       0.0.0.0:*    users:(("docker-proxy",pid=1500,fd=4))
+LISTEN 0      151        127.0.0.1:3306       0.0.0.0:*    users:(("mariadbd",pid=900,fd=20))
+LISTEN 0      511        127.0.0.1:6379       0.0.0.0:*    users:(("redis-server",pid=700,fd=6))
+LISTEN 0      128          0.0.0.0:22         0.0.0.0:*    users:(("sshd",pid=600,fd=3))
+garbage`
+	ls := parseSS(out)
+	if len(ls) != 5 {
+		t.Fatalf("want 5 listeners (ipv6 duplicate collapsed), got %+v", ls)
+	}
+	var kinds []string
+	for _, l := range ls {
+		if k := nativeKind(l.Proc); k != "" {
+			kinds = append(kinds, k)
+		}
+	}
+	want := []string{protocol.SourceMySQL, protocol.SourcePostgres, protocol.SourceRedis}
+	if len(kinds) != 3 || kinds[0] != want[0] || kinds[1] != want[1] || kinds[2] != want[2] {
+		t.Fatalf("kinds = %v, want %v (sorted by port)", kinds, want)
+	}
+	if ls[2].PID != 812 || ls[2].Port != 5432 {
+		t.Fatalf("postgres listener parsed wrong: %+v", ls[2])
+	}
+}
+
+func TestMySQLImage(t *testing.T) {
+	cases := map[string]string{
+		"10.11.6-MariaDB-0+deb12u1": "mariadb:10.11",
+		"8.0.39-0ubuntu0.24.04.2":   "mysql:8.0",
+		"8.4.2":                     "mysql:8.4",
+	}
+	for in, want := range cases {
+		if got := mysqlImage(in); got != want {
+			t.Errorf("mysqlImage(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if major("16.4") != "16" {
+		t.Fatal("major")
+	}
+}
+
+func TestNativeSourceKeyAndFile(t *testing.T) {
+	s := protocol.Source{Kind: protocol.SourcePostgres, Port: 5432, Database: "shop"}
+	if s.Key() != "postgres:host:5432/shop" {
+		t.Fatalf("key = %q", s.Key())
+	}
+	if DumpFileName(s) != "postgres__host5432__shop.pgdump" {
+		t.Fatalf("file = %q", DumpFileName(s))
+	}
+	d := protocol.Source{Kind: protocol.SourcePostgres, Container: "db", Database: "shop"}
+	if d.Key() != "postgres:db/shop" {
+		t.Fatalf("docker key changed: %q", d.Key())
+	}
+}
+
+func TestVerifyMySQLDumpOffline(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "good.sql")
+	_ = os.WriteFile(good, []byte("-- MariaDB dump\nCREATE TABLE `a` (id int);\nINSERT INTO a VALUES (1);\nCREATE TABLE `b` (id int);\n-- Dump completed on 2026-12-18  3:00:01\n\n"), 0o600)
+	n, _, err := verifyDumpOffline(context.Background(), protocol.Source{Kind: protocol.SourceMySQL}, good)
+	if err != nil || n != 2 {
+		t.Fatalf("good dump: n=%d err=%v", n, err)
+	}
+	cut := filepath.Join(dir, "cut.sql")
+	_ = os.WriteFile(cut, []byte("CREATE TABLE `a` (id int);\nINSERT INTO a VALUES (1"), 0o600)
+	if _, _, err := verifyDumpOffline(context.Background(), protocol.Source{Kind: protocol.SourceMySQL}, cut); err == nil {
+		t.Fatal("truncated dump passed")
+	}
+}
+
+func TestRedisPassword(t *testing.T) {
+	old := redisConfigs
+	defer func() { redisConfigs = old }()
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "redis.conf")
+	_ = os.WriteFile(conf, []byte("# requirepass foobared\nport 6379\nrequirepass \"s3cret\"\n"), 0o600)
+	redisConfigs = []string{filepath.Join(dir, "missing.conf"), conf}
+	if pw := redisPassword(6379); pw != "s3cret" {
+		t.Fatalf("pw = %q", pw)
+	}
+}

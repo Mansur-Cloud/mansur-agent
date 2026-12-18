@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Mansur-Cloud/mansur-agent/internal/docker"
 	"github.com/Mansur-Cloud/mansur-agent/internal/state"
 	"github.com/Mansur-Cloud/mansur-agent/internal/sys"
 	"github.com/Mansur-Cloud/mansur-agent/protocol"
@@ -124,6 +126,11 @@ func verifySQLDump(ctx context.Context, s protocol.Source, file string) (int, in
 	if st.Size() == 0 {
 		return 0, 0, errors.New("дамп пустой")
 	}
+	if !docker.Available(ctx) {
+		// a host without Docker (databases from apt): no throwaway server to load into,
+		// so check the dump's own structure instead
+		return verifyDumpOffline(ctx, s, file)
+	}
 	image := s.Image
 	if image == "" {
 		return 0, 0, errors.New("неизвестен образ базы для проверки")
@@ -148,7 +155,8 @@ func verifySQLDump(ctx context.Context, s protocol.Source, file string) (int, in
 		load = cli + ` -uroot < /restore/` + filepath.Base(file)
 		where := `table_schema NOT IN ('mysql','information_schema','performance_schema','sys')`
 		countTables = cli + ` -uroot -N -e "select count(*) from information_schema.tables where table_type='BASE TABLE' and ` + where + `"`
-		topTables = cli + ` -uroot -N -e "select concat('` + "`" + `',table_schema,'` + "`.`" + `',table_name,'` + "`" + `') from information_schema.tables where table_type='BASE TABLE' and ` +
+		// no backticks here: inside sh double quotes they are command substitution
+		topTables = cli + ` -uroot -N -e "select concat(table_schema,'.',table_name) from information_schema.tables where table_type='BASE TABLE' and ` +
 			where + ` order by data_length desc limit 5"`
 	}
 	runArgs = append(runArgs, image)
@@ -193,7 +201,8 @@ func verifySQLDump(ctx context.Context, s protocol.Source, file string) (int, in
 		if s.Kind == protocol.SourcePostgres {
 			countQ = `psql -U postgres -d mansur_rt -tAc 'select count(*) from ` + t + `'`
 		} else {
-			countQ = `$(command -v mariadb || command -v mysql) -uroot -N -e 'select count(*) from ` + t + `'`
+			schema, table, _ := strings.Cut(t, ".")
+			countQ = `$(command -v mariadb || command -v mysql) -uroot -N -e 'select count(*) from ` + "`" + schema + "`.`" + table + "`'"
 		}
 		if out, err := dockerExec(ctx, name, 10*time.Minute, countQ); err == nil {
 			n, _ := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
@@ -227,4 +236,55 @@ func verifyDump(ctx context.Context, s protocol.Source, file string, res *protoc
 		res.Databases++
 	}
 	return nil
+}
+
+// verifyDumpOffline checks a dump without loading it anywhere: pg_restore --list reads
+// the whole archive table of contents (fails on a truncated or corrupt file), a
+// mysqldump file must end with its "Dump completed" trailer. Returns tables found.
+func verifyDumpOffline(ctx context.Context, s protocol.Source, file string) (int, int64, error) {
+	switch s.Kind {
+	case protocol.SourcePostgres:
+		if !sys.Has("pg_restore") {
+			return 0, 0, errors.New("нет ни Docker, ни pg_restore для проверки дампа")
+		}
+		out, err := sys.Run(ctx, 10*time.Minute, "pg_restore", "--list", file)
+		if err != nil {
+			return 0, 0, fmt.Errorf("дамп повреждён: %w", err)
+		}
+		n := strings.Count(out, " TABLE DATA ")
+		if n == 0 {
+			return 0, 0, errors.New("в дампе нет таблиц")
+		}
+		return n, 0, nil
+	case protocol.SourceMySQL:
+		f, err := os.Open(file)
+		if err != nil {
+			return 0, 0, err
+		}
+		defer f.Close()
+		tables := 0
+		var last string
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 1<<20), 64<<20) // extended INSERT lines are long
+		for sc.Scan() {
+			line := sc.Text()
+			if strings.HasPrefix(line, "CREATE TABLE ") {
+				tables++
+			}
+			if strings.TrimSpace(line) != "" {
+				last = line
+			}
+		}
+		if err := sc.Err(); err != nil {
+			return 0, 0, fmt.Errorf("дамп не читается: %w", err)
+		}
+		if !strings.HasPrefix(last, "-- Dump completed") {
+			return 0, 0, errors.New("дамп оборван: нет строки о завершении")
+		}
+		if tables == 0 {
+			return 0, 0, errors.New("в дампе нет таблиц")
+		}
+		return tables, 0, nil
+	}
+	return 0, 0, nil
 }

@@ -121,9 +121,12 @@ const (
 type Source struct {
 	Kind      string `json:"kind"`
 	Container string `json:"container,omitempty"` // for databases running in docker
-	Path      string `json:"path,omitempty"`      // for path / sqlite / volume mountpoint
-	Database  string `json:"database,omitempty"`
-	User      string `json:"user,omitempty"`
+	// Port of a database installed on the host itself (apt/yum + systemd, no Docker).
+	// Container is empty for those; the agent dumps them as the database's system user.
+	Port     int    `json:"port,omitempty"`
+	Path     string `json:"path,omitempty"` // for path / sqlite / volume mountpoint
+	Database string `json:"database,omitempty"`
+	User     string `json:"user,omitempty"`
 	// Version of the database server, used to start a matching container in the restore test.
 	Version string `json:"version,omitempty"`
 	Image   string `json:"image,omitempty"`
@@ -135,6 +138,9 @@ func (s Source) Key() string {
 	case SourcePath, SourceVolume, SourceSQLite:
 		return s.Kind + ":" + s.Path
 	default:
+		if s.Container == "" && s.Port != 0 {
+			return fmt.Sprintf("%s:host:%d/%s", s.Kind, s.Port, s.Database)
+		}
 		return s.Kind + ":" + s.Container + "/" + s.Database
 	}
 }
@@ -227,8 +233,11 @@ type BackupResult struct {
 	// compression (restic stats raw-data). This is what we pay the S3 provider for.
 	RepoBytes int64    `json:"repo_bytes,omitempty"`
 	Sources   []string `json:"sources"`
-	Error     string   `json:"error,omitempty"`
-	Trigger   string   `json:"trigger"` // schedule / command / pre_update
+	// Missing: paths of the plan that do not exist on the server any more (or were
+	// mistyped by the user). The backup still runs; the user is told.
+	Missing []string `json:"missing,omitempty"`
+	Error   string   `json:"error,omitempty"`
+	Trigger string   `json:"trigger"` // schedule / command / pre_update
 }
 
 // RestoreTestResult is Event.Data for EventRestoreTest.
@@ -255,6 +264,10 @@ type RestoreTestResult struct {
 // PlanProposal is Event.Data for EventPlanProposed.
 type PlanProposal struct {
 	Sources []Source `json:"sources"`
+	// Notes are what the agent found but cannot back up by itself, in plain Russian:
+	// a database without access, a hosting panel, a missing dump tool. The bot shows
+	// them under "не смог забрать", so a gap is visible on day one.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
