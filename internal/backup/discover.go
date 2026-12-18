@@ -70,9 +70,11 @@ func isSystemPath(p string) bool {
 	return false
 }
 
-// Discover proposes a backup plan from running containers (tech doc 3.3 step 4).
-// Database volumes are NOT copied as files: a dump is consistent, raw files are not.
-func Discover(ctx context.Context) []protocol.Source {
+// Discover proposes a backup plan from running containers and from databases installed
+// on the host (tech doc 3.3 step 4). Database volumes and data directories are NOT
+// copied as files: a dump is consistent, raw files are not. Notes are what was found
+// but cannot be backed up automatically; the bot shows them to the user.
+func Discover(ctx context.Context) ([]protocol.Source, []string) {
 	var out []protocol.Source
 	seen := map[string]bool{}
 	add := func(s protocol.Source) {
@@ -121,8 +123,13 @@ func Discover(ctx context.Context) []protocol.Source {
 			}
 		}
 	}
+	native, notes := discoverNative(ctx)
+	for _, s := range native {
+		add(s)
+	}
+	notes = append(notes, panelNotes()...)
 	sort.SliceStable(out, func(i, j int) bool { return kindOrder(out[i].Kind) < kindOrder(out[j].Kind) })
-	return out
+	return out, notes
 }
 
 func kindOrder(k string) int {

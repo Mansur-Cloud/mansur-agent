@@ -397,17 +397,18 @@ func (a *Agent) discoverLoop(ctx context.Context) {
 		if cfg.Mode == protocol.ModeObserve || cfg.Version == "" {
 			return
 		}
-		sources := backup.Discover(ctx)
-		keys := make([]string, 0, len(sources))
+		sources, notes := backup.Discover(ctx)
+		keys := make([]string, 0, len(sources)+len(notes))
 		for _, s := range sources {
 			keys = append(keys, s.Key())
 		}
 		sort.Strings(keys)
+		keys = append(keys, notes...)           // a new note (a database we cannot reach) is news too
 		hash := "v1:" + strings.Join(keys, "|") // prefix: an empty plan must differ from "never proposed"
 		if hash == a.getLocal().ProposalHash {
 			return
 		}
-		data, _ := json.Marshal(protocol.PlanProposal{Sources: sources})
+		data, _ := json.Marshal(protocol.PlanProposal{Sources: sources, Notes: notes})
 		a.EmitNow(protocol.Event{Kind: protocol.EventPlanProposed, Data: data})
 		a.saveLocal(func(s *localState) { s.ProposalHash = hash })
 	}

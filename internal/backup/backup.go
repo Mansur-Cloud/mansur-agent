@@ -221,6 +221,8 @@ func run(ctx context.Context, cfg protocol.BackupConfig, trigger string, verify 
 		case protocol.SourcePath, protocol.SourceVolume, protocol.SourceSQLite:
 			if _, err := os.Stat(s.Path); err == nil {
 				paths = append(paths, s.Path)
+			} else {
+				res.Missing = append(res.Missing, s.Path)
 			}
 		default:
 			if err := Dump(ctx, s, staging); err != nil {

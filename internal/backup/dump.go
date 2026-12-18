@@ -39,7 +39,11 @@ var dumpExt = map[string]string{
 
 // DumpFileName is stable so the restore test can find dumps inside a snapshot.
 func DumpFileName(s protocol.Source) string {
-	name := s.Kind + "__" + sanitize(s.Container)
+	host := s.Container
+	if host == "" {
+		host = fmt.Sprintf("host%d", s.Port)
+	}
+	name := s.Kind + "__" + sanitize(host)
 	if s.Database != "" {
 		name += "__" + sanitize(s.Database)
 	}
@@ -52,9 +56,6 @@ func Dump(ctx context.Context, s protocol.Source, dir string) error {
 	if !ok {
 		return fmt.Errorf("unsupported source kind %q", s.Kind)
 	}
-	if s.Container == "" {
-		return fmt.Errorf("databases outside Docker are not supported yet")
-	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Hour)
 	defer cancel()
 	path := filepath.Join(dir, DumpFileName(s))
@@ -63,6 +64,16 @@ func Dump(ctx context.Context, s protocol.Source, dir string) error {
 		return err
 	}
 	defer f.Close()
+	if s.Container == "" {
+		// stdout goes to a file we opened as root: the postgres user needs no access to staging
+		if err := dumpNative(ctx, s, f); err != nil {
+			return err
+		}
+		if st, err := f.Stat(); err == nil && st.Size() == 0 {
+			return fmt.Errorf("пустой дамп")
+		}
+		return nil
+	}
 	args := []string{"exec"}
 	if s.Kind == protocol.SourcePostgres {
 		if s.User != "" {

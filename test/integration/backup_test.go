@@ -23,7 +23,7 @@ func TestBackupRestoreTestRestore(t *testing.T) {
 	if repo == "" {
 		repo = "s3:http://127.0.0.1:9000/mansur-it/a1/s1"
 	}
-	sources := backup.Discover(ctx)
+	sources, _ := backup.Discover(ctx)
 	var pgs []protocol.Source
 	for _, s := range sources {
 		if s.Kind == protocol.SourcePostgres && s.Container == "mansur-it-db" {
