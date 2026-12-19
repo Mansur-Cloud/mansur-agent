@@ -296,14 +296,33 @@ func (a *Agent) commandWorker(ctx context.Context) {
 func (a *Agent) refreshConfig(ctx context.Context) {
 	c, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	cfg, err := a.Client.Config(c, a.Config().Version)
+	sc, err := a.Client.Config(c, a.Config().Version)
 	if err != nil {
 		slog.Warn("config refresh failed, using cached config", "err", err)
 		return
 	}
-	if cfg != nil {
-		a.applyServerConfig(*cfg)
+	if sc == nil {
+		return // unchanged
 	}
+	cfg, err := a.verifyConfig(sc)
+	if err != nil {
+		slog.Error("config refused, using cached config", "err", err)
+		return
+	}
+	a.applyServerConfig(*cfg)
+}
+
+// verifyConfig checks the config response like a command (ADR-002): signed by the pinned
+// key, for this server, fresh. Only then is it decoded.
+func (a *Agent) verifyConfig(sc *client.SignedConfig) (*protocol.AgentConfig, error) {
+	if err := protocol.VerifyConfig(a.pub, a.ID.ServerID, sc.Signature, sc.SignedAt, sc.Body, time.Now()); err != nil {
+		return nil, err
+	}
+	var cfg protocol.AgentConfig
+	if err := json.Unmarshal(sc.Body, &cfg); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
 }
 
 func (a *Agent) applyServerConfig(cfg protocol.AgentConfig) {
