@@ -20,23 +20,24 @@ MANSUR_VERSION="${MANSUR_VERSION:-latest}"
 MANSUR_REPO="${MANSUR_REPO:-Mansur-Cloud/mansur-agent}"
 RESTIC_VERSION="0.18.1"
 
+say() { printf '\033[1m%s\033[0m\n' "$*"; }
+die() { printf '\033[31m%s\033[0m\n' "$*" >&2; exit 1; }
+
 TOKEN=""
 MODE="full"
 ACTION="install"
 while [ $# -gt 0 ]; do
   case "$1" in
     check) ACTION="check" ;;
-    --token) TOKEN="$2"; shift ;;
+    --token) [ $# -ge 2 ] || die "После --token нужен токен из бота (/connect)."; TOKEN="$2"; shift ;;
     --token=*) TOKEN="${1#--token=}" ;;
     --observe) MODE="observe" ;;
-    --version) MANSUR_VERSION="$2"; shift ;;
-    *) echo "unknown argument: $1" >&2; exit 2 ;;
+    --version) [ $# -ge 2 ] || die "После --version нужен номер версии."; MANSUR_VERSION="$2"; shift ;;
+    *) die "Неизвестный параметр: $1" ;;
   esac
   shift
 done
 
-say() { printf '\033[1m%s\033[0m\n' "$*"; }
-die() { printf '\033[31m%s\033[0m\n' "$*" >&2; exit 1; }
 
 [ "$(uname -s)" = "Linux" ] || die "Mansur работает только на Linux."
 case "$(uname -m)" in
@@ -105,7 +106,13 @@ export MANSUR_API MANSUR_UTM_SOURCE MANSUR_UTM_MEDIUM MANSUR_UTM_CAMPAIGN MANSUR
 
 if [ "$ACTION" = "check" ]; then
   # Free check: run from the temp dir and leave nothing behind.
-  "$TMP/mansur" check </dev/tty || true
+  # curl | sh takes stdin, so questions go to the terminal; without one (CI, ssh without -t)
+  # we do not ask and send nothing.
+  if (: </dev/tty) 2>/dev/null; then
+    "$TMP/mansur" check </dev/tty || true
+  else
+    "$TMP/mansur" check --no </dev/null || true
+  fi
   exit 0
 fi
 
