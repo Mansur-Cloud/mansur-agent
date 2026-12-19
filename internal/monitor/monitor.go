@@ -314,6 +314,26 @@ func (m *Monitor) http(ctx context.Context) {
 	}
 }
 
+// resolveGoneMounts closes alerts of disks that are no longer mounted (an unplugged volume
+// would otherwise stay "full" forever).
+func (m *Monitor) resolveGoneMounts(mounts []string) {
+	present := map[string]bool{}
+	for _, mt := range mounts {
+		present["disk:"+mt] = true
+	}
+	m.mu.Lock()
+	var gone []string
+	for key, state := range m.states {
+		if strings.HasPrefix(key, "disk:") && !present[key] && state != protocol.StateOK {
+			gone = append(gone, key)
+		}
+	}
+	m.mu.Unlock()
+	for _, key := range gone {
+		m.report(key, protocol.StateOK, "раздел "+strings.TrimPrefix(key, "disk:")+" отключён, следить за ним больше не нужно", "")
+	}
+}
+
 func shortErr(err error) string {
 	s := err.Error()
 	switch {
@@ -330,7 +350,9 @@ func shortErr(err error) string {
 
 func (m *Monitor) disks(ctx context.Context) {
 	now := time.Now()
-	for _, mount := range sys.Mounts() {
+	mounts := sys.Mounts()
+	m.resolveGoneMounts(mounts)
+	for _, mount := range mounts {
 		d, err := sys.Disk(mount)
 		if err != nil || d.TotalBytes == 0 {
 			continue

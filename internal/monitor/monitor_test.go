@@ -3,6 +3,8 @@ package monitor
 import (
 	"testing"
 	"time"
+
+	"github.com/Mansur-Cloud/mansur-agent/protocol"
 )
 
 func TestHoursToFull(t *testing.T) {
@@ -19,5 +21,21 @@ func TestHoursToFull(t *testing.T) {
 	}
 	if hoursToFull(h[:3], total) != -1 {
 		t.Error("too little data must give -1")
+	}
+}
+
+// A full test volume that was unmounted stayed "full" (found on a real server 2026-12-19).
+func TestGoneMountResolved(t *testing.T) {
+	var got []protocol.Event
+	m := New(func(e protocol.Event) { got = append(got, e) }, func() protocol.AgentConfig { return protocol.AgentConfig{} })
+	m.states["disk:/mnt/test"] = protocol.StateCrit
+	m.states["disk:/"] = protocol.StateOK
+	m.resolveGoneMounts([]string{"/"})
+	if len(got) != 1 || got[0].Check != "disk:/mnt/test" || got[0].State != protocol.StateOK {
+		t.Fatalf("events: %+v", got)
+	}
+	m.resolveGoneMounts([]string{"/"})
+	if len(got) != 1 {
+		t.Fatal("resolved twice")
 	}
 }
