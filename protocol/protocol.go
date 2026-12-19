@@ -333,6 +333,10 @@ type CommandResult struct {
 	Error  string          `json:"error,omitempty"`
 	Output string          `json:"output,omitempty"`
 	Data   json.RawMessage `json:"data,omitempty"`
+	// Reported: the outcome already went out as an event (backup.finished,
+	// restore_test.finished), so the control plane sends no separate message about the
+	// command (a failed backup used to arrive twice, 2026-12-19).
+	Reported bool `json:"reported,omitempty"`
 }
 
 // Command arguments.
