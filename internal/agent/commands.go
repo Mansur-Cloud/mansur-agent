@@ -216,8 +216,8 @@ func (a *Agent) run(ctx context.Context, c protocol.Command) protocol.CommandRes
 		if err := json.Unmarshal(c.Args, &args); err != nil {
 			return fail(err)
 		}
-		if b := a.Config().Backup; b.Confirmed && a.Config().Plan != "free" {
-			a.runBackup(ctx, "pre_update") // paid plans: backup before every agent update (tech doc 5.4)
+		if b := a.Config().Backup; b.Confirmed && b.BeforeUpdate {
+			a.runBackup(ctx, "pre_update") // paid tariffs: backup before every agent update (tech doc 5.4)
 		}
 		if err := selfUpdate(ctx, args); err != nil {
 			return fail(err)
