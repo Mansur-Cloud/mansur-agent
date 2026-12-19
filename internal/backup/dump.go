@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Mansur-Cloud/mansur-agent/internal/docker"
 	"github.com/Mansur-Cloud/mansur-agent/internal/sys"
 	"github.com/Mansur-Cloud/mansur-agent/protocol"
 )
@@ -26,8 +27,20 @@ var dumpScripts = map[string]string{
 		`exec mongodump --archive --gzip -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin; ` +
 		`else exec mongodump --archive --gzip; fi`,
 	// SAVE is synchronous: the RDB file is consistent when it returns
-	protocol.SourceRedis: `redis-cli ${REDIS_PASSWORD:+-a "$REDIS_PASSWORD"} --no-auth-warning SAVE >/dev/null && ` +
-		`cat "$(redis-cli ${REDIS_PASSWORD:+-a "$REDIS_PASSWORD"} --no-auth-warning CONFIG GET dir | sed -n 2p)/$(redis-cli ${REDIS_PASSWORD:+-a "$REDIS_PASSWORD"} --no-auth-warning CONFIG GET dbfilename | sed -n 2p)"`,
+	// stdin carries two lines from Dump: the --requirepass value and the .conf path found by
+	// docker inspect (never on a command line, so not visible in ps). Then REDIS_PASSWORD
+	// (bitnami, many compose files), then requirepass from the .conf. redis-cli exits 0 on
+	// error replies, so PING is checked explicitly; a wrong path gave "cat: Is a directory".
+	protocol.SourceRedis: `IFS= read -r P || true; IFS= read -r C || true; P="${P:-${REDIS_PASSWORD:-}}"; ` +
+		`if [ -z "$P" ] && [ -n "$C" ] && [ -r "$C" ]; then P=$(sed -n 's/^[[:space:]]*requirepass[[:space:]][[:space:]]*//p' "$C" | tail -1 | tr -d '"'); fi; ` +
+		`if [ -n "$P" ]; then export REDISCLI_AUTH="$P"; fi; ` +
+		`o=$(redis-cli --no-auth-warning PING 2>&1); ` +
+		`if [ "$o" != PONG ]; then echo "Redis не отвечает на PING (нужен пароль?): $o" >&2; exit 1; fi; ` +
+		`redis-cli --no-auth-warning SAVE >/dev/null; ` +
+		`d=$(redis-cli --no-auth-warning CONFIG GET dir 2>/dev/null | sed -n 2p); f=$(redis-cli --no-auth-warning CONFIG GET dbfilename 2>/dev/null | sed -n 2p); ` +
+		`[ -n "$d" ] || d=/data; [ -n "$f" ] || f=dump.rdb; ` +
+		`if [ ! -f "$d/$f" ]; then echo "Не нашли файл дампа Redis: $d/$f" >&2; exit 1; fi; ` +
+		`cat "$d/$f"`,
 }
 
 var dumpExt = map[string]string{
@@ -83,8 +96,17 @@ func Dump(ctx context.Context, s protocol.Source, dir string) error {
 			args = append(args, "-e", "MANSUR_PG_DB="+s.Database)
 		}
 	}
+	var stdin string
+	if s.Kind == protocol.SourceRedis {
+		args = append(args, "-i")
+		if c, err := docker.Inspect(ctx, s.Container); err == nil {
+			pass, conf := docker.RedisAuth(c.Args)
+			stdin = pass + "\n" + conf + "\n"
+		}
+	}
 	args = append(args, s.Container, "sh", "-c", script)
 	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Stdin = strings.NewReader(stdin)
 	var errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = f, &errb
 	if err := cmd.Run(); err != nil {
