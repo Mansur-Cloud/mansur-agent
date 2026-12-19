@@ -103,6 +103,13 @@ func (c *Client) Events(ctx context.Context, events []protocol.Event) error {
 	return err
 }
 
+// Uninstalled tells the control plane that `mansur uninstall` is removing the agent,
+// so the server leaves the list at once instead of raising "server unreachable".
+func (c *Client) Uninstalled(ctx context.Context) error {
+	_, err := c.do(ctx, http.MethodPost, "/v1/agent/uninstall", nil, nil, nil)
+	return err
+}
+
 // Config returns nil when unchanged (ETag).
 func (c *Client) Config(ctx context.Context, version string) (*protocol.AgentConfig, error) {
 	var out protocol.AgentConfig
