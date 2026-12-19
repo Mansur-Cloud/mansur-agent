@@ -55,6 +55,35 @@ fi
 
 sha256() { sha256sum "$1" | cut -d' ' -f1; }
 
+for tool in tar gzip sha256sum mktemp; do
+  command -v "$tool" >/dev/null 2>&1 || die "Нужна утилита $tool. Установите её (например: apt-get install -y $tool) и запустите снова."
+done
+
+# Installs a distro package; used only when the server lacks something small (bzip2).
+pkg_install() {
+  if command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$1" >/dev/null 2>&1 ||
+      { apt-get update -qq >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$1" >/dev/null 2>&1; }
+  elif command -v dnf >/dev/null 2>&1; then dnf install -y -q "$1" >/dev/null 2>&1
+  elif command -v yum >/dev/null 2>&1; then yum install -y -q "$1" >/dev/null 2>&1
+  elif command -v apk >/dev/null 2>&1; then apk add -q "$1" >/dev/null 2>&1
+  else return 1
+  fi
+}
+
+# restic ships as .bz2; minimal images often have no bzip2, so try what is there first.
+unbz2() {
+  if command -v bunzip2 >/dev/null 2>&1; then bunzip2 -f "$1"
+  elif command -v bzip2 >/dev/null 2>&1; then bzip2 -df "$1"
+  elif command -v busybox >/dev/null 2>&1 && busybox bunzip2 -f "$1" 2>/dev/null; then :
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import bz2,shutil,sys; shutil.copyfileobj(bz2.open(sys.argv[1]), open(sys.argv[1][:-4], "wb"))' "$1" && rm -f "$1"
+  else
+    say "Ставлю bzip2, чтобы распаковать restic..."
+    pkg_install bzip2 && bzip2 -df "$1"
+  fi
+}
+
 if [ "$MANSUR_VERSION" = "latest" ]; then
   BASE="https://github.com/$MANSUR_REPO/releases/latest/download"
 else
@@ -81,6 +110,7 @@ if [ "$ACTION" = "check" ]; then
 fi
 
 [ "$(id -u)" = "0" ] || die "Для установки нужен root: добавьте sudo перед sh."
+command -v systemctl >/dev/null 2>&1 || die "Нужен systemd: агент работает как служба systemd."
 
 if [ -r /etc/os-release ]; then
   . /etc/os-release
@@ -105,7 +135,7 @@ fetch "$RBASE/restic_${RESTIC_VERSION}_linux_$ARCH.bz2" "$TMP/restic.bz2"
 fetch "$RBASE/SHA256SUMS" "$TMP/restic.sums"
 want="$(grep " restic_${RESTIC_VERSION}_linux_$ARCH.bz2\$" "$TMP/restic.sums" | cut -d' ' -f1)"
 [ -n "$want" ] && [ "$want" = "$(sha256 "$TMP/restic.bz2")" ] || die "Контрольная сумма restic не совпала."
-bunzip2 -f "$TMP/restic.bz2"
+unbz2 "$TMP/restic.bz2" && [ -s "$TMP/restic" ] || die "Не удалось распаковать restic: установите bzip2 (apt-get install -y bzip2) и запустите снова."
 install -d -m 0755 /usr/local/lib/mansur
 install -m 0755 "$TMP/restic" /usr/local/lib/mansur/restic
 
