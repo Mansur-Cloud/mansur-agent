@@ -82,3 +82,11 @@ func TestGoneContainerAndCertResolved(t *testing.T) {
 		t.Fatalf("ssl: %+v", got)
 	}
 }
+
+func TestFreeGB(t *testing.T) {
+	for b, want := range map[uint64]string{340 << 20: "340 МБ", 6979321856: "6,5 ГБ", 1 << 30: "1,0 ГБ"} {
+		if got := freeGB(b); got != want {
+			t.Errorf("freeGB(%d) = %q, want %q", b, got, want)
+		}
+	}
+}
