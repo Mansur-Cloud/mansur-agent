@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"math/rand/v2"
 	"os"
@@ -234,9 +235,13 @@ func (a *Agent) flushEvents(ctx context.Context) {
 // exit is os.Exit, replaced in tests.
 var exit = os.Exit
 
-// identityReplaced reports whether /etc/mansur/agent.yaml now holds another agent key.
+// identityReplaced reports whether /etc/mansur/agent.yaml now holds another agent key,
+// or is gone (uninstalled): either way this process must not keep running.
 func (a *Agent) identityReplaced() bool {
 	id, err := state.LoadIdentity()
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
 	return err == nil && id.AgentKey != a.ID.AgentKey
 }
 
@@ -250,7 +255,7 @@ func (a *Agent) pollLoop(ctx context.Context) {
 				if a.identityReplaced() {
 					// `mansur connect` ran again while we were running (a reinstall): the old key
 					// is revoked and the new one is on disk. systemd (Restart=always) starts us again.
-					slog.Warn("agent key on disk changed (mansur connect ran again), restarting to use it")
+					slog.Warn("agent key on disk changed or removed (reinstall or uninstall), exiting")
 					exit(3)
 					return
 				}

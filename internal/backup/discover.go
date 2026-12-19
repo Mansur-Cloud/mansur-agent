@@ -4,6 +4,7 @@ package backup
 
 import (
 	"context"
+	"os"
 	"path"
 	"sort"
 	"strings"
@@ -78,6 +79,11 @@ func Discover(ctx context.Context) ([]protocol.Source, []string) {
 	var out []protocol.Source
 	seen := map[string]bool{}
 	add := func(s protocol.Source) {
+		if s.Kind == protocol.SourcePath {
+			if fi, err := os.Stat(s.Path); err == nil && !fi.IsDir() {
+				s.File = true
+			}
+		}
 		if !seen[s.Key()] {
 			seen[s.Key()] = true
 			out = append(out, s)
