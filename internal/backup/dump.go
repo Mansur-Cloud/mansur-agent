@@ -64,7 +64,14 @@ func DumpFileName(s protocol.Source) string {
 }
 
 // Dump writes a consistent database dump into dir.
-func Dump(ctx context.Context, s protocol.Source, dir string) error {
+func Dump(ctx context.Context, s protocol.Source, dir string) (err error) {
+	defer func() {
+		// a failed dump must not reach the snapshot as an empty or partial file that looks
+		// like a real one at restore time (found on a real server 2026-12-19)
+		if err != nil {
+			_ = os.Remove(filepath.Join(dir, DumpFileName(s)))
+		}
+	}()
 	script, ok := dumpScripts[s.Kind]
 	if !ok {
 		return fmt.Errorf("unsupported source kind %q", s.Kind)
