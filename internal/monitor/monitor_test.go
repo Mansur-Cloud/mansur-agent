@@ -39,3 +39,46 @@ func TestGoneMountResolved(t *testing.T) {
 		t.Fatal("resolved twice")
 	}
 }
+
+// After an agent restart the first OK is sent: it closes an incident opened before the
+// restart, so the next crash of the same container opens a new one with a notification
+// (test server 2026-12-19: a crash in observe mode only edited a 50-minute-old message).
+func TestFirstOKAfterStartIsSent(t *testing.T) {
+	var got []protocol.Event
+	m := New(func(e protocol.Event) { got = append(got, e) }, func() protocol.AgentConfig { return protocol.AgentConfig{} })
+	m.report("container:web", protocol.StateOK, "контейнер web работает", "")
+	m.report("container:web", protocol.StateOK, "контейнер web работает", "")
+	if len(got) != 1 || got[0].State != protocol.StateOK {
+		t.Fatalf("events: %+v", got)
+	}
+}
+
+// A container or certificate that disappeared closes its problem once and is forgotten:
+// a new container with the same name starts clean.
+func TestGoneContainerAndCertResolved(t *testing.T) {
+	var got []protocol.Event
+	m := New(func(e protocol.Event) { got = append(got, e) }, func() protocol.AgentConfig { return protocol.AgentConfig{} })
+	m.states["container:crash"] = protocol.StateCrit
+	m.gaveUp["container:crash"] = true
+	m.lastRun["crash"] = true
+	m.states["container:web"] = protocol.StateOK
+	m.states["ssl:old.example"] = protocol.StateWarn
+
+	note := func(_, name string) string { return "контейнера " + name + " больше нет на сервере" }
+	m.resolveGone("container:", map[string]bool{"container:web": true}, note)
+	if len(got) != 1 || got[0].Check != "container:crash" || got[0].State != protocol.StateOK ||
+		got[0].Message != "контейнера crash больше нет на сервере" {
+		t.Fatalf("events: %+v", got)
+	}
+	if _, ok := m.states["container:crash"]; ok || m.gaveUp["container:crash"] || m.lastRun["crash"] {
+		t.Fatal("gone container not forgotten")
+	}
+	m.resolveGone("container:", map[string]bool{"container:web": true}, note)
+	if len(got) != 1 {
+		t.Fatal("resolved twice")
+	}
+	m.resolveGone("ssl:", map[string]bool{}, func(_, name string) string { return name })
+	if len(got) != 2 || got[1].Check != "ssl:old.example" {
+		t.Fatalf("ssl: %+v", got)
+	}
+}
