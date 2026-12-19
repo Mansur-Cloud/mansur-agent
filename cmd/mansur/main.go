@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -190,10 +191,17 @@ func runConnect(ctx context.Context, args []string) error {
 	if err := state.SaveConfig(&resp.Config); err != nil {
 		return err
 	}
+	_, statErr := os.Stat(filepath.Join(state.EtcDir, "restic.key"))
+	hadKey := statErr == nil
 	if _, err := state.ResticPassword(); err != nil {
 		return err
 	}
-	fmt.Printf("Сервер подключён (id %d). Ключ шифрования бэкапов создан на этом сервере: sudo mansur backup key\n", resp.ServerID)
+	if hadKey {
+		// a reinstall: the key is kept, otherwise the existing backups could not be read
+		fmt.Printf("Сервер подключён (id %d). Ключ шифрования бэкапов прежний, старые бэкапы читаются: sudo mansur backup key\n", resp.ServerID)
+	} else {
+		fmt.Printf("Сервер подключён (id %d). Ключ шифрования бэкапов создан на этом сервере: sudo mansur backup key\n", resp.ServerID)
+	}
 	return nil
 }
 
