@@ -105,7 +105,9 @@ tar -xzf "$TMP/mansur.tar.gz" -C "$TMP" mansur
 export MANSUR_API MANSUR_UTM_SOURCE MANSUR_UTM_MEDIUM MANSUR_UTM_CAMPAIGN MANSUR_ANON_ID
 
 if [ "$ACTION" = "check" ]; then
-  # Free check: run from the temp dir and leave nothing behind.
+  # Free check: run from the temp dir. The only trace is a random 16-hex anon id
+  # (/var/lib/mansur/anon_id or ~/.config/mansur/anon_id) that links the check to the bot
+  # link it prints; nothing is sent without consent (check.AnonID).
   # curl | sh takes stdin, so questions go to the terminal; without one (CI, ssh without -t)
   # we do not ask and send nothing.
   if (: </dev/tty) 2>/dev/null; then
