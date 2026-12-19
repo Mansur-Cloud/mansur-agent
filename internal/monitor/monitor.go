@@ -78,13 +78,16 @@ func (m *Monitor) Run(ctx context.Context) {
 	wg.Wait()
 }
 
-// report emits an event only when the state changes.
+// report emits an event only when the state changes. The first result after the agent
+// starts is always sent, OK included: an incident opened before a restart (or an agent
+// update) is closed by it, and does not swallow the next failure of the same check
+// (found on the test server 2026-12-19: a new crash only edited a stale message).
 func (m *Monitor) report(key, state, msg, logs string) {
 	m.mu.Lock()
 	prev, seen := m.states[key]
 	m.states[key] = state
 	m.mu.Unlock()
-	if prev == state || (!seen && state == protocol.StateOK) {
+	if seen && prev == state {
 		return
 	}
 	m.Emit(protocol.Event{Kind: protocol.EventCheckState, Check: key, State: state, Message: msg, Logs: logs})
@@ -123,6 +126,19 @@ func (m *Monitor) containers(ctx context.Context) {
 		return
 	}
 	cfg := m.Config()
+	watched, exists := map[string]bool{}, map[string]bool{}
+	for _, c := range list {
+		exists["container:"+c.Name] = true
+		if !ignored(cfg, c.Name) {
+			watched["container:"+c.Name] = true
+		}
+	}
+	m.resolveGone("container:", watched, func(key, name string) string {
+		if exists[key] {
+			return "контейнер " + name + " исключён из проверок"
+		}
+		return "контейнера " + name + " больше нет на сервере"
+	})
 	for _, c := range list {
 		if ignored(cfg, c.Name) {
 			continue
@@ -321,16 +337,33 @@ func (m *Monitor) resolveGoneMounts(mounts []string) {
 	for _, mt := range mounts {
 		present["disk:"+mt] = true
 	}
+	m.resolveGone("disk:", present, func(_, mount string) string {
+		return "раздел " + mount + " отключён, следить за ним больше не нужно"
+	})
+}
+
+// resolveGone closes the problems of things that are no longer there (a deleted container,
+// an unmounted disk, a removed certificate): nothing would ever report them as fixed, and an
+// open incident would swallow the next failure under the same name. The key is forgotten,
+// so a new object with the same name starts clean.
+func (m *Monitor) resolveGone(prefix string, present map[string]bool, note func(key, name string) string) {
 	m.mu.Lock()
 	var gone []string
 	for key, state := range m.states {
-		if strings.HasPrefix(key, "disk:") && !present[key] && state != protocol.StateOK {
+		if strings.HasPrefix(key, prefix) && !present[key] && state != protocol.StateOK {
 			gone = append(gone, key)
 		}
 	}
 	m.mu.Unlock()
 	for _, key := range gone {
-		m.report(key, protocol.StateOK, "раздел "+strings.TrimPrefix(key, "disk:")+" отключён, следить за ним больше не нужно", "")
+		m.report(key, protocol.StateOK, note(key, strings.TrimPrefix(key, prefix)), "")
+		m.mu.Lock()
+		delete(m.states, key)
+		delete(m.streak, key)
+		delete(m.restarts, key)
+		delete(m.gaveUp, key)
+		delete(m.lastRun, strings.TrimPrefix(key, prefix))
+		m.mu.Unlock()
 	}
 }
 
@@ -382,7 +415,7 @@ func (m *Monitor) disks(ctx context.Context) {
 			}
 			m.report(key, protocol.StateWarn, msg, "")
 		default:
-			m.report(key, protocol.StateOK, fmt.Sprintf("на диске %s снова достаточно места (%.0f%%)", mount, d.UsedPct), "")
+			m.report(key, protocol.StateOK, fmt.Sprintf("на диске %s снова достаточно места: занято %.0f%%", mount, d.UsedPct), "")
 		}
 	}
 }
@@ -446,12 +479,15 @@ func (m *Monitor) memory(ctx context.Context) {
 
 func (m *Monitor) ssl(ctx context.Context) {
 	expiry := map[string]time.Time{}
+	file := map[string]string{}  // name -> certificate file, for certificates found as files
+	present := map[string]bool{} // checked now, or a domain we could not reach this time
 	// by domain: the certificate the server actually presents (any issuer, any proxy)
 	var urls []string
 	for _, hc := range m.Config().HTTPChecks {
 		urls = append(urls, hc.URL)
 	}
 	for _, d := range check.Domains(ctx, urls) {
+		present["ssl:"+d] = true // unreachable today is not "gone"
 		if until, err := check.CertExpiryByDomain(ctx, d); err == nil {
 			expiry[d] = until
 		}
@@ -459,19 +495,29 @@ func (m *Monitor) ssl(ctx context.Context) {
 	// certificate files not reachable by a domain (e.g. a service on another port)
 	for _, p := range check.CertFiles() {
 		if name, until, err := check.CertExpiry(p); err == nil {
+			present["ssl:"+name] = true
 			if _, ok := expiry[name]; !ok {
 				expiry[name] = until
+				file[name] = p
 			}
 		}
 	}
+	m.resolveGone("ssl:", present, func(_, name string) string {
+		return "сертификат " + name + " больше не используется на сервере"
+	})
 	for name, until := range expiry {
 		key := "ssl:" + name
+		where := ""
+		if p := file[name]; p != "" {
+			// which file to replace: not every certificate comes from certbot
+			where = " (файл " + p + ")"
+		}
 		left := time.Until(until)
 		switch {
 		case left < 0:
-			m.report(key, protocol.StateCrit, "SSL-сертификат "+name+" истёк", "")
+			m.report(key, protocol.StateCrit, "SSL-сертификат "+name+where+" истёк", "")
 		case left < 14*24*time.Hour:
-			m.report(key, protocol.StateWarn, fmt.Sprintf("SSL-сертификат %s истекает через %d дн.", name, int(left.Hours()/24)), "")
+			m.report(key, protocol.StateWarn, fmt.Sprintf("SSL-сертификат %s%s истекает через %d дн.", name, where, int(left.Hours()/24)), "")
 		default:
 			m.report(key, protocol.StateOK, "SSL-сертификат "+name+" продлён", "")
 		}
