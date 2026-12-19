@@ -90,11 +90,13 @@ type BackupConfig struct {
 	// Repository is a restic repository URL, e.g. s3:https://s3.ru-1.storage.selcloud.ru/mansur/a12/s34
 	Repository string `json:"repository"`
 	// S3 credentials: write+read only, no delete (append-only, ADR-003).
-	S3AccessKeyID     string    `json:"s3_access_key_id"`
-	S3SecretAccessKey string    `json:"s3_secret_access_key"`
-	Sources           []Source  `json:"sources"`
-	Excludes          []string  `json:"excludes"`
-	Retention         Retention `json:"retention"`
+	S3AccessKeyID     string `json:"s3_access_key_id"`
+	S3SecretAccessKey string `json:"s3_secret_access_key"`
+	// S3Region is the signing region of the provider (Timeweb: ru-1); empty = auto-detect.
+	S3Region  string    `json:"s3_region,omitempty"`
+	Sources   []Source  `json:"sources"`
+	Excludes  []string  `json:"excludes"`
+	Retention Retention `json:"retention"`
 	// RestoreTestEveryDays: full restore test (the whole latest snapshot downloaded from storage).
 	RestoreTestEveryDays int `json:"restore_test_every_days"`
 	// QuickTestEveryDays: quick test between full ones, with no download from storage:
