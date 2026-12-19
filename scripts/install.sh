@@ -115,8 +115,8 @@ command -v systemctl >/dev/null 2>&1 || die "Нужен systemd: агент ра
 if [ -r /etc/os-release ]; then
   . /etc/os-release
   case "$ID:$VERSION_ID" in
-    ubuntu:22.04|ubuntu:24.04|debian:12) ;;
-    *) say "Внимание: $PRETTY_NAME официально пока не поддерживается (Ubuntu 22.04/24.04, Debian 12). Продолжаю." ;;
+    ubuntu:22.04|ubuntu:24.04|debian:12|debian:13) ;;
+    *) say "Внимание: $PRETTY_NAME официально пока не поддерживается (Ubuntu 22.04/24.04, Debian 12/13). Продолжаю." ;;
   esac
 fi
 
