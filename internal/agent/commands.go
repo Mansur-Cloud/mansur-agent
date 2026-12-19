@@ -353,7 +353,9 @@ func selfUpdate(ctx context.Context, u protocol.UpdateArgs) error {
 
 // Uninstall removes everything except backups in S3 (tech doc 4.4).
 func Uninstall(ctx context.Context) error {
-	// remove files first: when called from the service itself, stopping the unit kills us
+	// disable while the unit file still exists: `disable --now` on a deleted unit fails
+	// and does not stop it (found on a real server 2026-12-19, the agent kept running).
+	_, _ = sys.Run(ctx, time.Minute, "systemctl", "disable", "mansur-agent.service")
 	for _, p := range []string{"/etc/systemd/system/mansur-agent.service", "/usr/local/lib/mansur", "/var/lib/mansur"} {
 		_ = os.RemoveAll(p)
 	}
@@ -361,6 +363,8 @@ func Uninstall(ctx context.Context) error {
 	_ = os.Remove("/etc/mansur/agent.yaml")
 	_ = os.Remove("/usr/local/bin/mansur")
 	_, _ = sys.Run(ctx, time.Minute, "systemctl", "daemon-reload")
-	_, _ = sys.Run(ctx, time.Minute, "systemctl", "disable", "--now", "mansur-agent.service")
+	// Last, and without waiting: when called from the service itself this stops us.
+	// A loaded unit stops fine after its file is gone.
+	_, _ = sys.Run(ctx, time.Minute, "systemctl", "stop", "--no-block", "mansur-agent.service")
 	return nil
 }

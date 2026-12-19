@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/Mansur-Cloud/mansur-agent/internal/state"
@@ -27,5 +29,11 @@ func TestIdentityReplacedAfterReconnect(t *testing.T) {
 	}
 	if !a.identityReplaced() {
 		t.Fatal("new key on disk: must restart")
+	}
+	if err := os.Remove(filepath.Join(state.EtcDir, "agent.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if !a.identityReplaced() {
+		t.Fatal("agent.yaml removed (uninstall): must exit")
 	}
 }
