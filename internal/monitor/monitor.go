@@ -403,21 +403,29 @@ func (m *Monitor) disks(ctx context.Context) {
 		hours := hoursToFull(hist, float64(d.TotalBytes))
 		switch {
 		case d.UsedPct >= 95 || (hours > 0 && hours < 24):
-			msg := fmt.Sprintf("диск %s заполнен на %.0f%%", mount, d.UsedPct)
+			msg := fmt.Sprintf("диск %s заполнен на %.0f%% (свободно %s)", mount, d.UsedPct, freeGB(d.FreeBytes))
 			if hours > 0 && hours < 24 {
 				msg += fmt.Sprintf(", при таком росте закончится через %.0f ч", hours)
 			}
 			m.report(key, protocol.StateCrit, msg, "")
 		case d.UsedPct >= 85 || (hours > 0 && hours < 48):
-			msg := fmt.Sprintf("диск %s заполнен на %.0f%%", mount, d.UsedPct)
+			msg := fmt.Sprintf("диск %s заполнен на %.0f%% (свободно %s)", mount, d.UsedPct, freeGB(d.FreeBytes))
 			if hours > 0 && hours < 48 {
 				msg += fmt.Sprintf(", заполнится примерно через %.0f ч", hours)
 			}
 			m.report(key, protocol.StateWarn, msg, "")
 		default:
-			m.report(key, protocol.StateOK, fmt.Sprintf("на диске %s снова достаточно места: занято %.0f%%", mount, d.UsedPct), "")
+			m.report(key, protocol.StateOK, fmt.Sprintf("на диске %s снова достаточно места: занято %.0f%%, свободно %s", mount, d.UsedPct, freeGB(d.FreeBytes)), "")
 		}
 	}
+}
+
+// freeGB: "6,5 ГБ", "340 МБ" ("снова достаточно места (77%)" did not say whether 77% was used or free).
+func freeGB(b uint64) string {
+	if b < 1<<30 {
+		return fmt.Sprintf("%d МБ", b>>20)
+	}
+	return strings.Replace(fmt.Sprintf("%.1f ГБ", float64(b)/(1<<30)), ".", ",", 1)
 }
 
 // hoursToFull: linear regression over the last 24 h; needs at least 1 h of data. -1 if not growing.
