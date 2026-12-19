@@ -240,6 +240,13 @@ func runBackupCmd(args []string) error {
 		if err != nil || cfg.Backup.Repository == "" {
 			return errors.New("бэкап ещё не настроен: подтвердите план в боте")
 		}
+		if len(args) == 1 {
+			fmt.Println("Запускает restic с хранилищем и ключами этого сервера. Примеры:\n" +
+				"  sudo mansur backup restic snapshots\n" +
+				"  sudo mansur backup restic restore latest --target /root/restore --include /var/www/site\n" +
+				"Пошагово: https://github.com/Mansur-Cloud/mansur-agent/blob/main/docs/restore.md")
+			return nil
+		}
 		r, err := backup.NewRestic(cfg.Backup)
 		if err != nil {
 			return err
