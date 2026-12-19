@@ -167,6 +167,21 @@ func Restart(ctx context.Context, name string) error {
 	return err
 }
 
+// HasImage reports whether the image is already on this host (no pull needed).
+func HasImage(ctx context.Context, image string) bool {
+	_, err := sys.Run(ctx, 10*time.Second, "docker", "image", "inspect", "--format", "{{.Id}}", image)
+	return err == nil
+}
+
+// RootDir is where Docker keeps images and volumes ("/var/lib/docker" by default).
+func RootDir(ctx context.Context) string {
+	out, err := sys.Run(ctx, 5*time.Second, "docker", "info", "--format", "{{.DockerRootDir}}")
+	if dir := strings.TrimSpace(out); err == nil && dir != "" {
+		return dir
+	}
+	return "/var/lib/docker"
+}
+
 func itoa(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)

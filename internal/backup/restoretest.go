@@ -106,6 +106,24 @@ func readHead(path string, n int) ([]byte, error) {
 	return b, err
 }
 
+// checkMemLimit caps the throwaway database server at half of the memory the host has free,
+// between 256 MB and 1 GB: on a 2 GB server with 400 MB free a fixed 1 GB pushes the
+// owner's services out.
+func checkMemLimit(availBytes int64) int64 {
+	const lo, hi = 256 << 20, 1 << 30
+	return min(max(availBytes/2, lo), hi)
+}
+
+// checkDiskNeed is the free space a throwaway restore needs on Docker's disk: the loaded
+// database (about three times the dump with indexes), a margin, and the image if it must be pulled.
+func checkDiskNeed(dumpBytes int64, hadImage bool) uint64 {
+	need := 3*dumpBytes + 512<<20
+	if !hadImage {
+		need += 1 << 30
+	}
+	return uint64(need)
+}
+
 func randName() string {
 	b := make([]byte, 4)
 	_, _ = rand.Read(b)
@@ -135,8 +153,17 @@ func verifySQLDump(ctx context.Context, s protocol.Source, file string) (int, in
 	if image == "" {
 		return 0, 0, errors.New("неизвестен образ базы для проверки")
 	}
+	hadImage := docker.HasImage(ctx, image)
+	if du, err := sys.Disk(docker.RootDir(ctx)); err == nil && du.FreeBytes < checkDiskNeed(st.Size(), hadImage) {
+		// not enough room for a throwaway server: a full disk would hurt the owner's services
+		// more than a lighter check hurts us
+		return verifyDumpOffline(ctx, s, file)
+	}
 	name := randName()
-	runArgs := []string{"run", "-d", "--rm", "--name", name, "--network", "none", "--memory", "1g",
+	runArgs := []string{"run", "-d", "--rm", "--name", name, "--network", "none",
+		"--memory", strconv.FormatInt(checkMemLimit(sys.MemInfo()["MemAvailable"]*1024)>>20, 10) + "m",
+		// under host memory pressure the kernel kills the check, not the owner's services
+		"--oom-score-adj", "1000",
 		"-v", filepath.Dir(file) + ":/restore:ro"}
 	var ready, load, countTables, topTables string
 	switch s.Kind {
@@ -164,9 +191,15 @@ func verifySQLDump(ctx context.Context, s protocol.Source, file string) (int, in
 		return 0, 0, fmt.Errorf("не удалось запустить проверочный контейнер: %w", err)
 	}
 	defer func() {
-		c, cancel := context.WithTimeout(context.Background(), time.Minute)
+		c, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		_, _ = sys.Run(c, time.Minute, "docker", "rm", "-f", name)
+		// -v: the database images declare a VOLUME, and `rm -f` without it leaves the loaded
+		// copy behind as an anonymous volume (~270 MB per check on the test server)
+		_, _ = sys.Run(c, time.Minute, "docker", "rm", "-f", "-v", name)
+		if !hadImage {
+			// pulled only for this check (databases from apt): give the space back
+			_, _ = sys.Run(c, time.Minute, "docker", "image", "rm", image)
+		}
 	}()
 
 	// wait until the server is really up (the official images restart once after init)

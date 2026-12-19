@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -48,9 +49,14 @@ func TestBackupRestoreTestRestore(t *testing.T) {
 	if res.RepoBytes <= 0 {
 		t.Errorf("repository size not reported: %+v", res)
 	}
+	volumesBefore := danglingVolumes(t)
 	rt := backup.RestoreTest(ctx, cfg, res.BytesTotal)
 	if !rt.OK || rt.Kind != protocol.RestoreTestFull {
 		t.Fatalf("restore test failed: %+v", rt)
+	}
+	// the throwaway database server must not leave its data volume on the owner's disk
+	if after := danglingVolumes(t); after > volumesBefore {
+		t.Errorf("restore test left %d anonymous volumes", after-volumesBefore)
 	}
 	if rt.Databases != 2 || rt.TablesChecked < 2 || rt.RowsChecked < 1000 {
 		t.Errorf("restore test counted too little: %+v", rt)
@@ -73,4 +79,13 @@ func TestBackupRestoreTestRestore(t *testing.T) {
 	if err != nil || !strings.Contains(string(b), "user upload") {
 		t.Errorf("restored file: %q %v", b, err)
 	}
+}
+
+func danglingVolumes(t *testing.T) int {
+	t.Helper()
+	out, err := exec.CommandContext(context.Background(), "docker", "volume", "ls", "-q", "-f", "dangling=true").Output()
+	if err != nil {
+		t.Fatalf("docker volume ls: %v", err)
+	}
+	return len(strings.Fields(string(out)))
 }
