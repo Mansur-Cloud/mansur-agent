@@ -1,0 +1,47 @@
+name: install-matrix
+# install.sh on the distros our users run. Bare images are stricter than real servers
+# (no bzip2, no python, often no curl), which is the point.
+on:
+  push:
+    branches: [main]
+    paths: ["scripts/install.sh", "test/install/**", ".github/workflows/install-matrix.yml"]
+  pull_request:
+    paths: ["scripts/install.sh", "test/install/**"]
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * 1" # weekly: catches a release or a distro change that breaks install
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - ubuntu:20.04
+          - ubuntu:22.04
+          - ubuntu:24.04
+          - debian:11
+          - debian:12
+          - debian:13
+          - almalinux:8
+          - almalinux:9
+          - rockylinux:9
+          - fedora:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install.sh in ${{ matrix.image }}
+        run: docker run --rm -v "$PWD:/src:ro" ${{ matrix.image }} sh /src/test/install/in-container.sh
+
+  no-systemd:
+    # Alpine has no systemd: the installer must stop with a clear message, not half-install.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          out="$(docker run --rm -v "$PWD:/src:ro" alpine:3 sh -c 'apk add -q curl && sh /src/scripts/install.sh --token mt_test' 2>&1)" || true
+          echo "$out"
+          echo "$out" | grep -q 'Нужен systemd'
