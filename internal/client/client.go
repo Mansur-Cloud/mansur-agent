@@ -110,19 +110,27 @@ func (c *Client) Uninstalled(ctx context.Context) error {
 	return err
 }
 
+// SignedConfig is the raw config response: the agent verifies the signature over Body
+// (protocol.VerifyConfig) before it decodes and uses it.
+type SignedConfig struct {
+	Body      []byte
+	Signature string
+	SignedAt  string
+}
+
 // Config returns nil when unchanged (ETag).
-func (c *Client) Config(ctx context.Context, version string) (*protocol.AgentConfig, error) {
-	var out protocol.AgentConfig
+func (c *Client) Config(ctx context.Context, version string) (*SignedConfig, error) {
+	var raw json.RawMessage
 	hdr := map[string]string{}
 	if version != "" {
 		hdr["If-None-Match"] = `"` + version + `"`
 	}
-	resp, err := c.do(ctx, http.MethodGet, "/v1/agent/config", nil, &out, hdr)
+	resp, err := c.do(ctx, http.MethodGet, "/v1/agent/config", nil, &raw, hdr)
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusNotModified {
 		return nil, nil
 	}
-	return &out, nil
+	return &SignedConfig{Body: raw, Signature: resp.Header.Get(protocol.HeaderSignature), SignedAt: resp.Header.Get(protocol.HeaderSignedAt)}, nil
 }
