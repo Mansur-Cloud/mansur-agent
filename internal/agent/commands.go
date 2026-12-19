@@ -360,6 +360,7 @@ func Uninstall(ctx context.Context) error {
 		_ = os.RemoveAll(p)
 	}
 	// /etc/mansur keeps restic.key: without it the backups in S3 cannot be decrypted.
+	// /var/log/mansur/audit.log stays on purpose: the record of what the agent did here.
 	_ = os.Remove("/etc/mansur/agent.yaml")
 	_ = os.Remove("/usr/local/bin/mansur")
 	_, _ = sys.Run(ctx, time.Minute, "systemctl", "daemon-reload")
