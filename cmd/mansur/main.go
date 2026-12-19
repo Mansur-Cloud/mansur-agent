@@ -13,7 +13,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -261,5 +263,27 @@ func runUninstall(ctx context.Context) error {
 		return fmt.Errorf("нужен root: sudo mansur uninstall")
 	}
 	fmt.Println("Удаляю агента. Бэкапы в хранилище остаются вашими; ключ шифрования остаётся в /etc/mansur/restic.key.")
+	if id, err := state.LoadIdentity(); err == nil {
+		reportUninstall(ctx, client.New(id.API, id.AgentKey, version), os.Stdout)
+	}
 	return agent.Uninstall(ctx)
+}
+
+// reportUninstall tells Mansur Cloud before the files go: otherwise the server stays in the
+// list, takes the plan slot and raises "server unreachable" in five minutes.
+// A failure does not stop the uninstall: the owner can still disconnect the server in the bot.
+func reportUninstall(ctx context.Context, c *client.Client, out io.Writer) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	err := c.Uninstalled(ctx)
+	var he *client.HTTPError
+	switch {
+	case err == nil:
+		fmt.Fprintln(out, "Mansur Cloud знает об удалении: сервер убран из списка.")
+	case errors.As(err, &he) && he.Code == http.StatusUnauthorized:
+		// the key is already revoked: the server was disconnected from the bot
+	default:
+		fmt.Fprintf(out, "Не удалось сообщить Mansur Cloud об удалении (%v).\n"+
+			"Отключите сервер в боте: /status → «Отключить сервер», иначе придёт тревога «сервер недоступен».\n", err)
+	}
 }
