@@ -72,9 +72,12 @@ const (
 
 // AgentConfig is pulled via GET /v1/agent/config (ETag = Version).
 type AgentConfig struct {
-	Version    string        `json:"version"`
-	Mode       string        `json:"mode"`
-	Plan       string        `json:"plan"` // free / paid / team
+	Version string `json:"version"`
+	Mode    string `json:"mode"`
+	// Plan is the account's tariff id (free, paid, ...), for logs and reports only: what
+	// the tariff allows comes in the fields below (BackupConfig.BeforeUpdate and others),
+	// so a new tariff needs no agent release.
+	Plan       string        `json:"plan"`
 	Backup     BackupConfig  `json:"backup"`
 	HTTPChecks []HTTPCheck   `json:"http_checks"`
 	Restart    RestartPolicy `json:"restart"`
@@ -109,6 +112,8 @@ type BackupConfig struct {
 	// egress than the storage itself (ADR-018, docs/s3-providers.md).
 	QuickTestEveryDays int `json:"quick_test_every_days,omitempty"`
 	CheckDataPercent   int `json:"check_data_percent,omitempty"`
+	// BeforeUpdate: take a backup before the agent updates itself (paid tariffs).
+	BeforeUpdate bool `json:"before_update,omitempty"`
 }
 
 // Source kinds.
