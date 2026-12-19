@@ -39,6 +39,16 @@ jobs:
         with: {fetch-depth: 0}
       - uses: actions/setup-go@v5
         with: {go-version-file: go.mod}
+      # without the release key built in, the agents of this release could never be updated
+      # remotely (v0.1.0 and v0.1.1 were built so: the variable was empty, found 2026-12-19)
+      - name: Check build variables
+        env:
+          MANSUR_API: ${{ vars.MANSUR_API }}
+          RELEASE_PUBLIC_KEY: ${{ vars.RELEASE_PUBLIC_KEY }}
+        run: |
+          [ -n "$MANSUR_API" ] || { echo "::error::variable MANSUR_API is empty"; exit 1; }
+          n=$(printf '%s' "$RELEASE_PUBLIC_KEY" | base64 -d 2>/dev/null | wc -c)
+          [ "$n" = 32 ] || { echo "::error::variable RELEASE_PUBLIC_KEY must be the base64 ed25519 public key (32 bytes), got $n bytes"; exit 1; }
       - uses: sigstore/cosign-installer@v3
       - uses: goreleaser/goreleaser-action@v6
         with: {version: "~> v2", args: release --clean}
