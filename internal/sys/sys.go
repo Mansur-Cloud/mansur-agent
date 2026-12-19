@@ -5,6 +5,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -182,7 +184,19 @@ func Fingerprint(agentVersion string) protocol.Fingerprint {
 		}
 	}
 	return protocol.Fingerprint{Hostname: host, OS: pretty, Kernel: kernel, Arch: runtime.GOARCH, CPUs: runtime.NumCPU(),
-		MemoryMB: mem, DiskTotalGB: diskGB, AgentVersion: agentVersion, Timezone: tz, Containers: []protocol.Container{}}
+		MemoryMB: mem, DiskTotalGB: diskGB, AgentVersion: agentVersion, Timezone: tz, Containers: []protocol.Container{},
+		MachineID: MachineID(ReadFile("/etc/machine-id"))}
+}
+
+// MachineID hashes the systemd machine id. The raw id is meant to stay on the machine
+// (machine-id(5)), so only a salted hash leaves it. Empty when there is none.
+func MachineID(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("mansur-machine:" + raw))
+	return hex.EncodeToString(sum[:16])
 }
 
 // RunCombined returns stdout and stderr together (docker logs writes to both).

@@ -5,6 +5,7 @@ package docker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -28,6 +29,7 @@ type Container struct {
 	RestartPolicy string
 	ExitCode      int
 	Env           []string // used ONLY locally to find database credentials; never sent anywhere
+	Args          []string // entrypoint + cmd, same rule as Env (e.g. redis-server --requirepass)
 	Mounts        []Mount
 	Ports         []Port
 	ComposeDir    string
@@ -58,9 +60,11 @@ type inspect struct {
 		} `json:"Health"`
 	} `json:"State"`
 	Config struct {
-		Image  string            `json:"Image"`
-		Env    []string          `json:"Env"`
-		Labels map[string]string `json:"Labels"`
+		Image      string            `json:"Image"`
+		Env        []string          `json:"Env"`
+		Entrypoint []string          `json:"Entrypoint"`
+		Cmd        []string          `json:"Cmd"`
+		Labels     map[string]string `json:"Labels"`
 	} `json:"Config"`
 	HostConfig struct {
 		RestartPolicy struct {
@@ -97,7 +101,7 @@ func List(ctx context.Context) ([]Container, error) {
 	res := make([]Container, 0, len(raw))
 	for _, r := range raw {
 		c := Container{ID: r.ID, Name: strings.TrimPrefix(r.Name, "/"), Image: r.Config.Image, State: r.State.Status,
-			ExitCode: r.State.ExitCode, RestartPolicy: r.HostConfig.RestartPolicy.Name, Env: r.Config.Env, Mounts: r.Mounts,
+			ExitCode: r.State.ExitCode, RestartPolicy: r.HostConfig.RestartPolicy.Name, Env: r.Config.Env, Args: append(append([]string{}, r.Config.Entrypoint...), r.Config.Cmd...), Mounts: r.Mounts,
 			ComposeDir: r.Config.Labels["com.docker.compose.project.working_dir"], ComposeFiles: r.Config.Labels["com.docker.compose.project.config_files"], Labels: r.Config.Labels}
 		if r.State.Health != nil {
 			c.Health = r.State.Health.Status
@@ -119,6 +123,37 @@ func (c Container) EnvVar(k string) string {
 		}
 	}
 	return ""
+}
+
+// Inspect returns one container by name.
+func Inspect(ctx context.Context, name string) (Container, error) {
+	all, err := List(ctx)
+	if err != nil {
+		return Container{}, err
+	}
+	for _, c := range all {
+		if c.Name == name {
+			return c, nil
+		}
+	}
+	return Container{}, fmt.Errorf("контейнер %s не найден", name)
+}
+
+// RedisAuth finds what redis-server was started with: the --requirepass value and the
+// config file path. Redis rewrites its process title, so inside the container
+// /proc/1/cmdline no longer shows them; docker inspect still does.
+func RedisAuth(args []string) (pass, conf string) {
+	for i, a := range args {
+		switch {
+		case a == "--requirepass" && i+1 < len(args):
+			pass = args[i+1]
+		case strings.HasPrefix(a, "--requirepass="):
+			pass = strings.TrimPrefix(a, "--requirepass=")
+		case strings.HasSuffix(a, ".conf") && !strings.HasPrefix(a, "-") && conf == "":
+			conf = a
+		}
+	}
+	return pass, conf
 }
 
 // Logs returns the last n lines of stdout+stderr.

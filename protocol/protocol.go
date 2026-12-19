@@ -40,6 +40,9 @@ type Fingerprint struct {
 	Containers   []Container `json:"containers"`
 	AgentVersion string      `json:"agent_version"`
 	Timezone     string      `json:"timezone"`
+	// MachineID is sha256 of /etc/machine-id (never the raw id): a reinstall on the same
+	// machine replaces its old server record instead of taking another slot.
+	MachineID string `json:"machine_id,omitempty"`
 }
 
 // Container is a running Docker container: name and image only.
