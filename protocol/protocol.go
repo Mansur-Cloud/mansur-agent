@@ -7,8 +7,12 @@
 package protocol
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
 	"time"
 )
 
@@ -70,7 +74,44 @@ const (
 	ModeObserve = "observe" // "только проверка": checks and reports only, never changes anything
 )
 
-// AgentConfig is pulled via GET /v1/agent/config (ETag = Version).
+// GET /v1/agent/config is signed with the same ed25519 key as commands: the config decides
+// what is backed up, where, and whether the agent may change anything, so the agent acts on
+// it only after the signature checks out, exactly like a command. The signature covers the
+// exact response body, the server id and the time it was signed, in two headers.
+const (
+	HeaderSignature = "X-Mansur-Signature" // base64 ed25519 over ConfigSigningPayload
+	HeaderSignedAt  = "X-Mansur-Signed-At" // unix seconds
+	// ConfigMaxAge: an older signed response is refused, so a captured config cannot be
+	// replayed later (the agent asks for a fresh one every 5 minutes).
+	ConfigMaxAge = time.Hour
+)
+
+// ConfigSigningPayload is the byte string signed for a config response.
+func ConfigSigningPayload(serverID int64, signedAt int64, body []byte) []byte {
+	return []byte(fmt.Sprintf("mansur-cfg-v1\n%d\n%d\n%s", serverID, signedAt, body))
+}
+
+// VerifyConfig checks a config response: signature by the pinned key, this server, not
+// older than ConfigMaxAge (and not from the future beyond the same margin).
+func VerifyConfig(pub ed25519.PublicKey, serverID int64, signature, signedAt string, body []byte, now time.Time) error {
+	if signature == "" {
+		return errors.New("config is not signed")
+	}
+	ts, err := strconv.ParseInt(signedAt, 10, 64)
+	if err != nil {
+		return errors.New("config: bad " + HeaderSignedAt)
+	}
+	sig, err := base64.StdEncoding.DecodeString(signature)
+	if err != nil || !ed25519.Verify(pub, ConfigSigningPayload(serverID, ts, body), sig) {
+		return errors.New("config: invalid signature")
+	}
+	if age := now.Sub(time.Unix(ts, 0)); age > ConfigMaxAge || age < -ConfigMaxAge {
+		return fmt.Errorf("config: signed %s ago, outside the allowed hour", age.Round(time.Second))
+	}
+	return nil
+}
+
+// AgentConfig is pulled via GET /v1/agent/config (ETag = Version), signed (VerifyConfig).
 type AgentConfig struct {
 	Version string `json:"version"`
 	Mode    string `json:"mode"`
@@ -95,7 +136,8 @@ type BackupConfig struct {
 	Minute int `json:"minute"`
 	// Repository is a restic repository URL, e.g. s3:https://s3.ru-1.storage.selcloud.ru/mansur/a12/s34
 	Repository string `json:"repository"`
-	// S3 credentials: write+read only, no delete (append-only, ADR-003).
+	// S3 credentials for the repository. The agent runs `forget --prune` itself (ADR-011 in
+	// mansur-server), so the key may delete; protection against deletion is on the bucket side.
 	S3AccessKeyID     string `json:"s3_access_key_id"`
 	S3SecretAccessKey string `json:"s3_secret_access_key"`
 	// S3Region is the signing region of the provider (Timeweb: ru-1); empty = auto-detect.
