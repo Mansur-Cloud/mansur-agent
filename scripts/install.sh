@@ -167,6 +167,8 @@ WantedBy=multi-user.target
 UNIT
 
 systemctl daemon-reload
-systemctl enable --now mansur-agent.service
+systemctl enable mansur-agent.service >/dev/null 2>&1
+# restart, not just start: on a reinstall the running agent still holds the old, revoked key.
+systemctl restart mansur-agent.service
 say "Готово. Агент запущен, дальше всё в Telegram-боте."
 say "Журнал команд: /var/log/mansur/audit.log · Удаление: sudo mansur uninstall"
