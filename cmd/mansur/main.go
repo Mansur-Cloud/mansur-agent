@@ -24,6 +24,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/Mansur-Cloud/mansur-agent/internal/agent"
+	"github.com/Mansur-Cloud/mansur-agent/internal/backup"
 	"github.com/Mansur-Cloud/mansur-agent/internal/check"
 	"github.com/Mansur-Cloud/mansur-agent/internal/client"
 	"github.com/Mansur-Cloud/mansur-agent/internal/docker"
@@ -81,6 +82,7 @@ func usage() {
   mansur connect --token T [--observe]           подключить сервер к Mansur
   mansur agent                                   запустить агента (systemd)
   mansur backup key                              показать ключ шифрования бэкапов
+  mansur backup restic <команда restic>          restic с ключами агента (восстановление вручную)
   mansur uninstall                               удалить агента (бэкапы в хранилище останутся)
   mansur version`)
 	os.Exit(2)
@@ -229,7 +231,22 @@ func runBackupCmd(args []string) error {
 		fmt.Println("Без этого ключа бэкапы не расшифровать, даже нам.")
 		return nil
 	}
-	return fmt.Errorf("использование: mansur backup key")
+	if len(args) >= 1 && args[0] == "restic" {
+		// manual restore without the bot: docs/restore.md
+		if os.Geteuid() != 0 {
+			return errors.New("нужен root: sudo mansur backup restic …")
+		}
+		cfg, err := state.LoadConfig()
+		if err != nil || cfg.Backup.Repository == "" {
+			return errors.New("бэкап ещё не настроен: подтвердите план в боте")
+		}
+		r, err := backup.NewRestic(cfg.Backup)
+		if err != nil {
+			return err
+		}
+		return r.Interactive(context.Background(), args[1:]...)
+	}
+	return fmt.Errorf("использование:\n  mansur backup key                 показать ключ шифрования\n  mansur backup restic snapshots    список копий\n  mansur backup restic restore latest --target /root/restore --include /var/www/site\nПодробно: https://github.com/Mansur-Cloud/mansur-agent/blob/main/docs/restore.md")
 }
 
 func runUninstall(ctx context.Context) error {

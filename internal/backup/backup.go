@@ -40,6 +40,16 @@ func NewRestic(cfg protocol.BackupConfig) (*Restic, error) {
 	return &Restic{Repo: cfg.Repository, Password: pw, AccessKey: cfg.S3AccessKeyID, SecretKey: cfg.S3SecretAccessKey, Region: cfg.S3Region}, nil
 }
 
+// Interactive runs restic for a person at the terminal (`mansur backup restic …`): the
+// repository, storage keys and the encryption key come from the agent, so they never end
+// up in the shell history. Normal priority: someone is waiting for it.
+func (r *Restic) Interactive(ctx context.Context, args ...string) error {
+	c := r.cmd(ctx, args...)
+	c.Path, c.Args = resticPath(), append([]string{resticPath()}, args...)
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return c.Run()
+}
+
 // cmd runs restic with low CPU and IO priority (tech doc 4.4: nice + ionice).
 func (r *Restic) cmd(ctx context.Context, args ...string) *exec.Cmd {
 	bin := resticPath()
