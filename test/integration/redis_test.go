@@ -33,6 +33,17 @@ func TestRedisDump(t *testing.T) {
 		"requirepass": {image, "redis-server", "--requirepass", "s3cret"},
 		"env":         {"-e", "REDIS_PASSWORD=s3cret", image, "sh", "-c", `exec redis-server --requirepass "$REDIS_PASSWORD"`},
 	}
+	// a dump that fails leaves no file behind
+	t.Run("failed-leaves-nothing", func(t *testing.T) {
+		dir := t.TempDir()
+		s := protocol.Source{Kind: protocol.SourceRedis, Container: "mansur-it-no-such-container"}
+		if err := backup.Dump(ctx, s, dir); err == nil {
+			t.Fatal("dump of a missing container succeeded")
+		}
+		if _, err := os.Stat(filepath.Join(dir, backup.DumpFileName(s))); !os.IsNotExist(err) {
+			t.Fatalf("failed dump left a file: %v", err)
+		}
+	})
 	for name, args := range cases {
 		t.Run(name, func(t *testing.T) {
 			c := "mansur-it-redis-" + name
