@@ -84,6 +84,10 @@ curl -fsSL https://get.mansurcloud.ru/install | sudo sh -s -- --token mt_...
 
 Агент работает от root: ему нужны Docker, дампы баз и firewall. Ограничения выше — закрытый список подписанных команд, журнал, открытый код — и есть ответ на вопрос «а не опасно ли это».
 
+## Восстановление вручную
+
+Без бота, только restic и ключ с вашего сервера: [docs/restore.md](docs/restore.md). Коротко: `sudo mansur backup restic snapshots`, затем `sudo mansur backup restic restore latest --target /root/restore`.
+
 ## Удаление
 
 ```sh
