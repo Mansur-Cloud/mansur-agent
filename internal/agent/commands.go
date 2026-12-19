@@ -102,6 +102,13 @@ func fail(err error) protocol.CommandResult {
 	return protocol.CommandResult{Error: err.Error()}
 }
 
+// reported marks a result whose outcome an event already carried (backup.finished,
+// restore_test.finished): the owner gets one message, not two.
+func reported(r protocol.CommandResult) protocol.CommandResult {
+	r.Reported = true
+	return r
+}
+
 var unitRe = regexp.MustCompile(`^[A-Za-z0-9@._-]+\.service$`)
 
 func (a *Agent) run(ctx context.Context, c protocol.Command) protocol.CommandResult {
@@ -125,7 +132,7 @@ func (a *Agent) run(ctx context.Context, c protocol.Command) protocol.CommandRes
 		}
 		res := a.runBackup(ctx, args.Trigger)
 		if !res.OK {
-			return fail(errors.New(res.Error))
+			return reported(fail(errors.New(res.Error)))
 		}
 		return ok("snapshot " + res.SnapshotID)
 
@@ -134,7 +141,7 @@ func (a *Agent) run(ctx context.Context, c protocol.Command) protocol.CommandRes
 		defer a.opMu.Unlock()
 		rt := a.restoreTestLocked(ctx, a.Config())
 		if !rt.OK {
-			return fail(errors.New(rt.Error))
+			return reported(fail(errors.New(rt.Error)))
 		}
 		return ok(fmt.Sprintf("tables %d, rows %d", rt.TablesChecked, rt.RowsChecked))
 
