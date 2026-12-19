@@ -29,7 +29,7 @@ func resticPath() string {
 }
 
 type Restic struct {
-	Repo, Password, AccessKey, SecretKey string
+	Repo, Password, AccessKey, SecretKey, Region string
 }
 
 func NewRestic(cfg protocol.BackupConfig) (*Restic, error) {
@@ -37,7 +37,7 @@ func NewRestic(cfg protocol.BackupConfig) (*Restic, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Restic{Repo: cfg.Repository, Password: pw, AccessKey: cfg.S3AccessKeyID, SecretKey: cfg.S3SecretAccessKey}, nil
+	return &Restic{Repo: cfg.Repository, Password: pw, AccessKey: cfg.S3AccessKeyID, SecretKey: cfg.S3SecretAccessKey, Region: cfg.S3Region}, nil
 }
 
 // cmd runs restic with low CPU and IO priority (tech doc 4.4: nice + ionice).
@@ -55,6 +55,9 @@ func (r *Restic) cmd(ctx context.Context, args ...string) *exec.Cmd {
 		"RESTIC_REPOSITORY="+r.Repo, "RESTIC_PASSWORD="+r.Password,
 		"AWS_ACCESS_KEY_ID="+r.AccessKey, "AWS_SECRET_ACCESS_KEY="+r.SecretKey,
 		"RESTIC_CACHE_DIR="+filepath.Join(state.VarDir, "restic-cache"))
+	if r.Region != "" {
+		c.Env = append(c.Env, "AWS_DEFAULT_REGION="+r.Region)
+	}
 	return c
 }
 
