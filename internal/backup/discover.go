@@ -133,9 +133,24 @@ func Discover(ctx context.Context) ([]protocol.Source, []string) {
 	for _, s := range native {
 		add(s)
 	}
+	for _, p := range siteRoots() {
+		if !coveredBy(out, p) {
+			add(protocol.Source{Kind: protocol.SourcePath, Path: p})
+		}
+	}
 	notes = append(notes, panelNotes()...)
 	sort.SliceStable(out, func(i, j int) bool { return kindOrder(out[i].Kind) < kindOrder(out[j].Kind) })
 	return out, notes
+}
+
+// coveredBy: a path already in the plan contains p (a compose project inside /var/www).
+func coveredBy(sources []protocol.Source, p string) bool {
+	for _, s := range sources {
+		if s.Kind == protocol.SourcePath && (s.Path == p || strings.HasPrefix(p, strings.TrimSuffix(s.Path, "/")+"/")) {
+			return true
+		}
+	}
+	return false
 }
 
 func kindOrder(k string) int {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,4 +117,24 @@ func indexOf(s, sub string) int {
 		}
 	}
 	return -1
+}
+
+// A certificate set directly in nginx (not certbot) was invisible to the expiry check
+// (found on a real server 2026-12-19).
+func TestCertFilesFromNginx(t *testing.T) {
+	fakeRoot(t, map[string]string{
+		"/etc/nginx/sites-enabled/shop": "server {\n ssl_certificate /etc/ssl/shop/fullchain.crt;\n ssl_certificate_key /etc/ssl/shop/key.pem;\n}\n" +
+			"server { ssl_certificate /etc/ssl/certs/ssl-cert-snakeoil.pem; }\n" +
+			"server { ssl_certificate /etc/letsencrypt/live/a.ru/fullchain.pem; }\n",
+		"/etc/ssl/shop/fullchain.crt":          "x",
+		"/etc/letsencrypt/live/a.ru/cert.pem":  "x",
+		"/etc/ssl/certs/ssl-cert-snakeoil.pem": "x",
+	})
+	got := map[string]bool{}
+	for _, f := range CertFiles() {
+		got[strings.TrimPrefix(f, sys.Root)] = true
+	}
+	if !got["/etc/ssl/shop/fullchain.crt"] || !got["/etc/letsencrypt/live/a.ru/cert.pem"] || len(got) != 2 {
+		t.Fatalf("cert files: %v", got)
+	}
 }

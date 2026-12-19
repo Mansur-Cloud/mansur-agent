@@ -480,6 +480,25 @@ func CertFiles() []string {
 	var files []string
 	m1, _ := filepath.Glob(sys.Path("/etc/letsencrypt/live/*/cert.pem"))
 	files = append(files, m1...)
+	// certificates nginx is configured with directly (bought, self-signed, other ACME
+	// clients); certbot's are covered above, the distro's snakeoil is not a site's
+	re := regexp.MustCompile(`(?m)(?:^|[{;]|\s)ssl_certificate\s+([^;\s]+)\s*;`)
+	seen := map[string]bool{}
+	for _, dir := range []string{"/etc/nginx/sites-enabled", "/etc/nginx/conf.d"} {
+		entries, _ := os.ReadDir(sys.Path(dir))
+		for _, e := range entries {
+			for _, m := range re.FindAllStringSubmatch(sys.ReadFile(filepath.Join(dir, e.Name())), -1) {
+				p := strings.Trim(m[1], `"'`)
+				if seen[p] || strings.Contains(p, "$") || strings.Contains(p, "snakeoil") || strings.HasPrefix(p, "/etc/letsencrypt/") {
+					continue
+				}
+				seen[p] = true
+				if _, err := os.Stat(sys.Path(p)); err == nil {
+					files = append(files, sys.Path(p))
+				}
+			}
+		}
+	}
 	for _, root := range []string{"/var/lib/caddy/.local/share/caddy/certificates", "/root/.local/share/caddy/certificates"} {
 		_ = filepath.WalkDir(sys.Path(root), func(p string, d fs.DirEntry, err error) error {
 			if err == nil && !d.IsDir() && strings.HasSuffix(p, ".crt") {
