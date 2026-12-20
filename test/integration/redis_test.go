@@ -27,11 +27,24 @@ func TestRedisDump(t *testing.T) {
 	if err := os.WriteFile(conf, []byte("requirepass \"s3cret\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	valkey := os.Getenv("VALKEY_IMAGE")
+	if valkey == "" {
+		valkey = "valkey/valkey:8-alpine"
+	}
+	sockConf := filepath.Join(t.TempDir(), "valkey.conf")
+	if err := os.WriteFile(sockConf, []byte("port 0\nunixsocket /tmp/valkey.sock\nunixsocketperm 777\nrequirepass s3cret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	cases := map[string][]string{
 		"conf":        {"-v", conf + ":/usr/local/etc/redis/redis.conf:ro", image, "redis-server", "/usr/local/etc/redis/redis.conf"},
 		"plain":       {image},
 		"requirepass": {image, "redis-server", "--requirepass", "s3cret"},
 		"env":         {"-e", "REDIS_PASSWORD=s3cret", image, "sh", "-c", `exec redis-server --requirepass "$REDIS_PASSWORD"`},
+		// remnawave (2026-12-20: "Could not connect to Valkey at 127.0.0.1:6379: Connection refused")
+		"socket": {valkey, "valkey-server", "--save", "", "--appendonly", "no", "--unixsocket", "/var/run/valkey/valkey.sock", "--unixsocketperm", "777", "--port", "0"},
+		// the same with the socket not on the command line: found by looking in the usual places
+		"socket-found": {valkey, "sh", "-c", "mkdir -p /run/valkey && exec valkey-server --save '' --unixsocket /run/valkey/valkey.sock --port 0"},
+		"socket-conf":  {"-v", sockConf + ":/etc/valkey/valkey.conf:ro", valkey, "valkey-server", "/etc/valkey/valkey.conf"},
 	}
 	// a dump that fails leaves no file behind
 	t.Run("failed-leaves-nothing", func(t *testing.T) {
@@ -53,11 +66,20 @@ func TestRedisDump(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = exec.CommandContext(ctx, "docker", "rm", "-f", c).Run() })
 			auth := ""
-			if name != "plain" {
+			if name != "plain" && name != "socket" && name != "socket-found" {
 				auth = "REDISCLI_AUTH=s3cret "
 			}
+			cli := "redis-cli"
+			switch name {
+			case "socket":
+				cli += " -s /var/run/valkey/valkey.sock"
+			case "socket-found":
+				cli += " -s /run/valkey/valkey.sock"
+			case "socket-conf":
+				cli += " -s /tmp/valkey.sock"
+			}
 			for i := 0; i < 30; i++ {
-				out, _ := exec.CommandContext(ctx, "docker", "exec", c, "sh", "-c", auth+"redis-cli SET k v").CombinedOutput()
+				out, _ := exec.CommandContext(ctx, "docker", "exec", c, "sh", "-c", auth+cli+" SET k v").CombinedOutput()
 				if strings.Contains(string(out), "OK") {
 					break
 				}

@@ -92,3 +92,16 @@ func TestRedisPassword(t *testing.T) {
 		t.Fatalf("pw = %q", pw)
 	}
 }
+
+func TestSourceLabel(t *testing.T) {
+	cases := map[string]protocol.Source{
+		"Redis в контейнере remnawave-redis":   {Kind: protocol.SourceRedis, Container: "remnawave-redis"},
+		"PostgreSQL в контейнере db, база app": {Kind: protocol.SourcePostgres, Container: "db", Database: "app"},
+		"PostgreSQL на порту 5432, база shop":  {Kind: protocol.SourcePostgres, Port: 5432, Database: "shop"},
+	}
+	for want, s := range cases {
+		if got := sourceLabel(s); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
