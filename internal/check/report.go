@@ -125,9 +125,22 @@ func Render(w io.Writer, r Report, color bool, botURL string) {
 		}
 	}
 	if n := r.AutoFixable(); n > 0 {
-		fmt.Fprintf(w, "\n%sMansur может закрыть %d из этих проблем автоматически:%s %s\n", c.bold, n, c.reset, botURL)
+		fmt.Fprintf(w, "\n%sMansur закроет сам %s, остальное разобрано по ссылкам выше:%s %s\n", c.bold, problems(n), c.reset, botURL)
+	} else if botURL != "" {
+		fmt.Fprintf(w, "\n%sБэкапы с проверкой восстановления и тревоги в Telegram:%s %s\n", c.bold, c.reset, botURL)
 	}
 	fmt.Fprintln(w)
+}
+
+// problems returns "1 проблему", "3 проблемы", "5 проблем".
+func problems(n int) string {
+	switch {
+	case n%10 == 1 && n%100 != 11:
+		return fmt.Sprintf("%d проблему", n)
+	case n%10 >= 2 && n%10 <= 4 && (n%100 < 12 || n%100 > 14):
+		return fmt.Sprintf("%d проблемы", n)
+	}
+	return fmt.Sprintf("%d проблем", n)
 }
 
 // ---------------------------------------------------------------------------
