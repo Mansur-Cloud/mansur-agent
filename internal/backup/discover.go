@@ -101,7 +101,7 @@ var serverProcs = map[string]string{
 
 // unsupportedProcs: databases found but not dumped; the plan says so instead of keeping quiet.
 var unsupportedProcs = map[string]string{
-	"dragonfly": "Dragonfly", "clickhouse": "ClickHouse", "clickhouse-serv": "ClickHouse",
+	"dragonfly": "Dragonfly", "clickhouse": "ClickHouse", "clickhouse-serv": "ClickHouse", "clickhouse-server": "ClickHouse",
 	"cockroach": "CockroachDB", "influxd": "InfluxDB",
 }
 
