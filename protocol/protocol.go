@@ -493,7 +493,7 @@ type CheckTelemetry struct {
 
 // CheckReport is uploaded with --share and gets a public link. Details are
 // stripped of hostnames and paths by the CLI before upload; Facts, Checks and System
-// carry the technical part that is safe to publish (agent 0.1.5+).
+// carry the technical part that is safe to publish (agent 0.1.7+).
 type CheckReport struct {
 	CheckTelemetry
 	Findings []Finding     `json:"findings"`
