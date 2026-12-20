@@ -1,6 +1,6 @@
 #!/bin/sh
 # The agent against databases set up the way real projects set them up (remnawave, Marzban,
-# n8n, Ghost, WordPress, Immich, Supabase, bitnami images, secrets in *_FILE, ...):
+# n8n, Ghost, WordPress, Immich, Supabase, Vaultwarden, Uptime Kuma, bitnami images, secrets in *_FILE, ...):
 # discovery, dump, backup with the quick check, full restore test. Before a release, not in CI:
 # it pulls about 10 GB of images.
 #
@@ -14,7 +14,7 @@ set -u
 cd "$(dirname "$0")"
 here=$(pwd)
 work=/opt/mansur-stacks
-stacks="${*:-remnawave marzban edge-pg edge-my edge-mongo edge-redis apps1 apps2}"
+stacks="${*:-remnawave marzban edge-pg edge-my edge-mongo edge-redis apps1 apps2 sqlite-apps}"
 command -v restic >/dev/null || { echo "нужен restic (test/integration/run.sh ставит его)"; exit 1; }
 failed=""
 for s in $stacks; do

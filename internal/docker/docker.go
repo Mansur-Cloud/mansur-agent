@@ -139,6 +139,24 @@ func Inspect(ctx context.Context, name string) (Container, error) {
 	return Container{}, fmt.Errorf("контейнер %s не найден", name)
 }
 
+// Processes lists the command names (comm, at most 15 characters) of the processes
+// running in a container, as the host sees them: no exec, nothing installed inside needed.
+func Processes(ctx context.Context, name string) ([]string, error) {
+	out, err := sys.Run(ctx, 10*time.Second, "docker", "top", name, "-o", "pid,comm")
+	if err != nil {
+		return nil, err
+	}
+	var procs []string
+	for i, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if i == 0 || len(f) < 2 {
+			continue // header
+		}
+		procs = append(procs, f[1])
+	}
+	return procs, nil
+}
+
 // RedisConn is how to reach redis-server inside its container, as it was started.
 type RedisConn struct {
 	Pass   string // --requirepass

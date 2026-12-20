@@ -95,6 +95,18 @@ systemctl start redis-server
 docker exec -i shop-mongo mongorestore --archive --gzip --drop < $D/mongo__shop_mongo.archive.gz
 ```
 
+**SQLite** (3x-ui, Marzban, Vaultwarden и другие). Сам файл базы лежит в копии на своём
+месте, а рядом агент сохраняет согласованную копию, снятую через SQLite:
+`/var/lib/mansur/dumps/sqlite/<путь к файлу>`. Берите её: файл, скопированный, пока
+приложение писало, может оказаться повреждённым. Бот при восстановлении сам кладёт
+согласованную копию на место исходного файла.
+```sh
+sudo mansur backup restic restore latest --target /root/restore --include /etc/x-ui --include /var/lib/mansur/dumps/sqlite/etc/x-ui
+cp /root/restore/var/lib/mansur/dumps/sqlite/etc/x-ui/x-ui.db /root/restore/etc/x-ui/x-ui.db
+rm -f /root/restore/etc/x-ui/x-ui.db-wal /root/restore/etc/x-ui/x-ui.db-shm
+```
+Дальше остановите приложение, верните файл на место и запустите приложение снова.
+
 ## 4. Если сервера больше нет
 
 Понадобятся две вещи:

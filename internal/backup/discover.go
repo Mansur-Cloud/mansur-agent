@@ -3,7 +3,9 @@
 package backup
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path"
 	"sort"
@@ -88,6 +90,53 @@ var bitnamiApps = map[string]string{
 	"mongodb": protocol.SourceMongo, "redis": protocol.SourceRedis, "valkey": protocol.SourceRedis,
 }
 
+// serverProcs: the server process of each database, by its command name. What runs in the
+// container decides, not what the image is called: pgvector/pgvector was copied as files
+// for lack of "postgres" in its name, and postgres-exporter, mongo-express or
+// postgres-backup-local were taken for databases and failed their dump on every backup.
+var serverProcs = map[string]string{
+	"postgres": protocol.SourcePostgres, "mysqld": protocol.SourceMySQL, "mariadbd": protocol.SourceMySQL,
+	"mongod": protocol.SourceMongo, "redis-server": protocol.SourceRedis, "valkey-server": protocol.SourceRedis, "keydb-server": protocol.SourceRedis,
+}
+
+// unsupportedProcs: databases found but not dumped; the plan says so instead of keeping quiet.
+var unsupportedProcs = map[string]string{
+	"dragonfly": "Dragonfly", "clickhouse": "ClickHouse", "clickhouse-serv": "ClickHouse",
+	"cockroach": "CockroachDB", "influxd": "InfluxDB",
+}
+
+// containerKinds: the databases running in a container, and the name of one it found but
+// cannot dump. A container can hold several (all-in-one images: GitLab, Discourse).
+func containerKinds(ctx context.Context, c docker.Container) (kinds []string, unsupported string) {
+	procs, err := docker.Processes(ctx, c.Name)
+	if err != nil {
+		// no `docker top` (rootless, a restricted socket): fall back on the image
+		k := dbKind(c.Image)
+		if k == "" {
+			k = dbKindRunning(c)
+		}
+		if k != "" {
+			kinds = append(kinds, k)
+		}
+		return kinds, ""
+	}
+	seen := map[string]bool{}
+	for _, p := range procs {
+		if k := serverProcs[p]; k != "" && !seen[k] {
+			// redis-server --sentinel only watches other servers and has no data
+			if k == protocol.SourceRedis && strings.Contains(strings.Join(c.Args, " "), "sentinel") {
+				continue
+			}
+			seen[k] = true
+			kinds = append(kinds, k)
+		}
+		if n := unsupportedProcs[p]; n != "" {
+			unsupported = n
+		}
+	}
+	return kinds, unsupported
+}
+
 // dbKindRunning recognizes a database container whose image name says nothing.
 func dbKindRunning(c docker.Container) string {
 	if k := bitnamiApps[c.EnvVar("BITNAMI_APP_NAME")]; k != "" {
@@ -136,6 +185,7 @@ func isSystemPath(p string) bool {
 // but cannot be backed up automatically; the bot shows them to the user.
 func Discover(ctx context.Context) ([]protocol.Source, []string) {
 	var out []protocol.Source
+	var dockerNotes []string
 	seen := map[string]bool{}
 	add := func(s protocol.Source) {
 		if s.Kind == protocol.SourcePath {
@@ -159,26 +209,33 @@ func Discover(ctx context.Context) ([]protocol.Source, []string) {
 			if c.ComposeDir != "" && !isSystemPath(c.ComposeDir) {
 				add(protocol.Source{Kind: protocol.SourcePath, Path: c.ComposeDir})
 			}
-			kind := dbKind(c.Image)
-			if kind == "" {
-				kind = dbKindRunning(c)
+			kinds, unsupported := containerKinds(ctx, c)
+			if unsupported != "" {
+				dockerNotes = append(dockerNotes, fmt.Sprintf("%s в контейнере %s: дамп этой базы агент не делает, её файлы копируются как есть, без проверки восстановления.", unsupported, c.Name))
 			}
-			switch kind {
-			case protocol.SourcePostgres:
-				user := firstNonEmpty(c.EnvVar("POSTGRES_USER"), c.EnvVar("POSTGRESQL_USERNAME"), c.EnvVar("POSTGRESQL_USER"), "postgres")
-				// the official image creates a database named after the user; bitnami: POSTGRESQL_DATABASE
-				def := firstNonEmpty(c.EnvVar("POSTGRES_DB"), c.EnvVar("POSTGRESQL_DATABASE"), user)
+			var data []string // the databases' own files: the dump holds them
+			for _, kind := range kinds {
 				version := dbVersion(ctx, c, kind)
-				// every database in the container, not only POSTGRES_DB: apps often create more
-				for _, db := range pgDatabases(ctx, c, user, def) {
-					add(protocol.Source{Kind: kind, Container: c.Name, Database: db, User: user, Version: version, Image: c.Image})
+				src := protocol.Source{Kind: kind, Container: c.Name, Version: version, Image: c.Image}
+				if kind == protocol.SourcePostgres {
+					src.User = firstNonEmpty(c.EnvVar("POSTGRES_USER"), c.EnvVar("POSTGRESQL_USERNAME"), c.EnvVar("POSTGRESQL_USER"), "postgres")
+					// the official image creates a database named after the user; bitnami: POSTGRESQL_DATABASE
+					src.Database = firstNonEmpty(c.EnvVar("POSTGRES_DB"), c.EnvVar("POSTGRESQL_DATABASE"), src.User)
+					// every database in the container, not only POSTGRES_DB: apps often create more
+					for _, db := range pgDatabases(ctx, src) {
+						s := src
+						s.Database = db
+						add(s)
+					}
+				} else {
+					add(src)
 				}
-				continue
-			case protocol.SourceMySQL, protocol.SourceMongo, protocol.SourceRedis:
-				add(protocol.Source{Kind: kind, Container: c.Name, Version: dbVersion(ctx, c, kind), Image: c.Image})
-				continue
+				data = append(data, dataDirOrDefault(ctx, src)...)
 			}
 			for _, m := range c.Mounts {
+				if overlaps(m.Source, data) {
+					continue
+				}
 				switch {
 				case m.Type == "volume" && m.Source != "":
 					add(protocol.Source{Kind: protocol.SourceVolume, Path: m.Source, Container: c.Name})
@@ -189,6 +246,7 @@ func Discover(ctx context.Context) ([]protocol.Source, []string) {
 		}
 	}
 	native, notes := discoverNative(ctx)
+	notes = append(dockerNotes, notes...)
 	for _, s := range native {
 		add(s)
 	}
@@ -262,17 +320,27 @@ func dbVersion(ctx context.Context, c docker.Container, kind string) string {
 	return imageTag(c.Image)
 }
 
-// pgDatabases lists the non-template databases of a Postgres container. Inside the
-// official image local socket connections are trusted, so no password is needed. On any
-// error it falls back to the default database. "postgres" is skipped unless it is the
-// default one (it is usually empty).
-func pgDatabases(ctx context.Context, c docker.Container, user, def string) []string {
-	out, err := sys.Run(ctx, 15*time.Second, "docker", "exec", "-e", "MANSUR_PG_USER="+user, c.Name, "sh", "-c",
-		pgEnv+`exec psql -U "$U" -d "$1" -Atc "SELECT datname FROM pg_database WHERE NOT datistemplate AND datallowconn ORDER BY datname"`, "sh", def)
-	if err != nil {
-		return []string{def}
+// pgDatabases lists the non-template databases of a Postgres container. On any error it
+// falls back to the default database. "postgres" is skipped unless it is the default one
+// (it is usually empty).
+func pgDatabases(ctx context.Context, s protocol.Source) []string {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	if err := dbExec(ctx, s, `exec psql -U "$U" -d "$D" -Atc "SELECT datname FROM pg_database WHERE NOT datistemplate AND datallowconn ORDER BY datname"`, &out); err != nil {
+		return []string{s.Database}
 	}
-	return parsePgDatabases(out, def)
+	return parsePgDatabases(out.String(), s.Database)
+}
+
+// overlaps: p is one of dirs, inside one, or holds one.
+func overlaps(p string, dirs []string) bool {
+	for _, d := range dirs {
+		if p == d || strings.HasPrefix(p, d+"/") || strings.HasPrefix(d, p+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func parsePgDatabases(out, def string) []string {

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -27,6 +28,21 @@ func TestStack(t *testing.T) {
 	for _, c := range cs {
 		if strings.HasPrefix(c.Name, stack+"-") || strings.HasPrefix(c.Name, stack+"_") || c.Labels["com.docker.compose.project"] == stack {
 			mine[c.Name] = true
+		}
+	}
+	// db-logins in the stack's folder: "container user password" lines, what the owner
+	// would give with `mansur db-login`
+	for _, c := range cs {
+		if !mine[c.Name] {
+			continue
+		}
+		b, _ := os.ReadFile(filepath.Join(c.Labels["com.docker.compose.project.working_dir"], "db-logins"))
+		for _, line := range strings.Split(string(b), "\n") {
+			if f := strings.Fields(line); len(f) == 3 && f[0] == c.Name {
+				if err := state.SaveDBLogin(f[0], f[1], f[2]); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
 	}
 	all, notes := backup.Discover(ctx)

@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/Mansur-Cloud/mansur-agent/internal/docker"
 	"github.com/Mansur-Cloud/mansur-agent/protocol"
 )
 
@@ -50,6 +51,34 @@ func TestDbKind(t *testing.T) {
 	for image, want := range cases {
 		if got := dbKind(image); got != want {
 			t.Errorf("%s: got %q, want %q", image, got, want)
+		}
+	}
+}
+
+func TestHostPaths(t *testing.T) {
+	mounts := []docker.Mount{
+		{Type: "volume", Source: "/var/lib/docker/volumes/pg/_data", Destination: "/var/lib/postgresql"},
+		{Type: "bind", Source: "/srv/redis", Destination: "/data"},
+		{Type: "bind", Source: "/srv/wal", Destination: "/var/lib/mysql/wal"},
+		{Type: "tmpfs", Source: "", Destination: "/tmp"},
+	}
+	for inside, want := range map[string][]string{
+		"/data":                         {"/srv/redis"},
+		"/var/lib/postgresql/18/docker": {"/var/lib/docker/volumes/pg/_data/18/docker"},
+		"/var/lib/mysql":                {"/srv/wal"},
+		"/nowhere":                      nil,
+	} {
+		if got := hostPaths(mounts, inside); !reflect.DeepEqual(got, want) {
+			t.Errorf("hostPaths(%q) = %v, want %v", inside, got, want)
+		}
+	}
+}
+
+func TestOverlaps(t *testing.T) {
+	dirs := []string{"/srv/pg"}
+	for p, want := range map[string]bool{"/srv/pg": true, "/srv/pg/base": true, "/srv": true, "/srv/pgadmin": false, "/opt": false} {
+		if got := overlaps(p, dirs); got != want {
+			t.Errorf("overlaps(%q) = %v, want %v", p, got, want)
 		}
 	}
 }
