@@ -438,6 +438,43 @@ type Finding struct {
 	Detail      string `json:"detail,omitempty"`
 	FixURL      string `json:"fix_url,omitempty"`
 	AutoFixable bool   `json:"auto_fixable"`
+	// Facts are short technical facts safe to publish: settings, counts, sizes. Never
+	// hostnames, domains, paths inside sites or container names. Shared reports keep them.
+	Facts []string `json:"facts,omitempty"`
+}
+
+// Check statuses in a shared report.
+const (
+	CheckOK   = "ok"   // ran, nothing found
+	CheckFail = "fail" // ran, findings below
+	CheckSkip = "skip" // does not apply to this server (no Docker, no sshd...)
+)
+
+// CheckResult is one check that ran, passed ones included, so a shared report shows
+// what was looked at and not only what is wrong.
+type CheckResult struct {
+	ID     string `json:"id"` // "ssh", "firewall"
+	Group  string `json:"group"`
+	Title  string `json:"title"`          // what is checked: "Вход по SSH"
+	Status string `json:"status"`         // CheckOK / CheckFail / CheckSkip
+	Note   string `json:"note,omitempty"` // public fact for ok and skip: "пароли выключены", "Docker не установлен"
+}
+
+// CheckSystem is an anonymous summary of the machine for a shared report: sizes and
+// versions only, nothing that names the server or its owner.
+type CheckSystem struct {
+	Kernel       string  `json:"kernel,omitempty"`
+	CPUs         int     `json:"cpus,omitempty"`
+	MemoryMB     int64   `json:"memory_mb,omitempty"`
+	SwapMB       int64   `json:"swap_mb"`
+	DiskTotalGB  float64 `json:"disk_total_gb,omitempty"` // root filesystem
+	DiskUsedPct  float64 `json:"disk_used_pct,omitempty"`
+	Load1        float64 `json:"load1"`
+	UptimeHours  int64   `json:"uptime_hours,omitempty"`
+	Docker       string  `json:"docker,omitempty"` // server version, empty without Docker
+	Containers   int     `json:"containers"`
+	ContainersUp int     `json:"containers_up"`
+	Root         bool    `json:"root"` // run as root: without it SSH settings and the kernel log are not visible
 }
 
 // CheckTelemetry is sent only after an explicit "y". No hostname, no IP, no paths.
@@ -455,10 +492,13 @@ type CheckTelemetry struct {
 }
 
 // CheckReport is uploaded with --share and gets a public link. Details are
-// stripped of hostnames and paths by the CLI before upload.
+// stripped of hostnames and paths by the CLI before upload; Facts, Checks and System
+// carry the technical part that is safe to publish (agent 0.1.7+).
 type CheckReport struct {
 	CheckTelemetry
-	Findings []Finding `json:"findings"`
+	Findings []Finding     `json:"findings"`
+	Checks   []CheckResult `json:"checks,omitempty"`
+	System   *CheckSystem  `json:"system,omitempty"`
 }
 
 type CheckReportResponse struct {
