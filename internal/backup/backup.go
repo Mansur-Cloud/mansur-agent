@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -146,10 +147,12 @@ func (r *Restic) Snapshots(ctx context.Context) ([]protocol.Snapshot, error) {
 	return res, nil
 }
 
-func (r *Restic) Restore(ctx context.Context, snapshot, target, include string) error {
+func (r *Restic) Restore(ctx context.Context, snapshot, target string, includes ...string) error {
 	args := []string{"restore", snapshot, "--target", target}
-	if include != "" {
-		args = append(args, "--include", include)
+	for _, inc := range includes {
+		if inc != "" {
+			args = append(args, "--include", inc)
+		}
 	}
 	_, err := r.run(ctx, args...)
 	return err
@@ -228,6 +231,8 @@ func run(ctx context.Context, cfg protocol.BackupConfig, trigger string, verify 
 
 	paths := []string{staging}
 	var dumpErrs []string
+	var dumped []protocol.Source
+	failed := map[string]bool{}
 	for _, s := range cfg.Sources {
 		res.Sources = append(res.Sources, s.Key())
 		switch s.Kind {
@@ -238,12 +243,43 @@ func run(ctx context.Context, cfg protocol.BackupConfig, trigger string, verify 
 				res.Missing = append(res.Missing, s.Path)
 			}
 		default:
-			if err := Dump(ctx, s, staging); err != nil {
+			err := Dump(ctx, s, staging)
+			if err != nil {
 				dumpErrs = append(dumpErrs, fmt.Sprintf("%s: %v", sourceLabel(s), err))
-			} else if verify {
+				failed[s.Container] = true // its raw files stay in the file backup: better than nothing
+			} else if s.Container != "" {
+				dumped = append(dumped, s)
+			}
+			if err == nil && verify {
 				if err := verifyDump(ctx, s, filepath.Join(staging, DumpFileName(s)), &rt); err != nil {
 					rtProblems = append(rtProblems, fmt.Sprintf("%s: %v", sourceLabel(s), err))
 				}
+			}
+		}
+	}
+	excludes := append(append([]string{}, DefaultExcludes...), cfg.Excludes...)
+	for _, s := range dumped {
+		if !failed[s.Container] {
+			excludes = append(excludes, dataDirOrDefault(ctx, s)...)
+		}
+	}
+	// SQLite files in the backed-up paths: a consistent copy next to the dumps
+	skip := func(p string) bool {
+		return excluded(p, excludes) || p == state.VarDir || strings.HasPrefix(p, state.VarDir+"/")
+	}
+	for _, f := range findSQLite(ctx, paths[1:], skip) {
+		dst := filepath.Join(staging, sqliteDir, f)
+		if err := copySQLite(ctx, f, dst); err != nil {
+			if errors.Is(err, errSQLiteBusy) {
+				slog.Warn("sqlite copy skipped, the file itself is backed up", "path", f, "err", err)
+			} else {
+				dumpErrs = append(dumpErrs, fmt.Sprintf("SQLite %s: %v", f, err))
+			}
+			continue
+		}
+		if verify {
+			if err := verifySQLiteInto(ctx, dst, &rt); err != nil {
+				rtProblems = append(rtProblems, fmt.Sprintf("SQLite %s: %v", f, err))
 			}
 		}
 	}
@@ -252,7 +288,6 @@ func run(ctx context.Context, cfg protocol.BackupConfig, trigger string, verify 
 			paths = append(paths, p)
 		}
 	}
-	excludes := append(append([]string{}, DefaultExcludes...), cfg.Excludes...)
 	sum, err := r.Backup(ctx, paths, excludes, []string{"mansur", trigger})
 	res.FinishedAt = time.Now().UTC()
 	res.SnapshotID, res.BytesAdded, res.BytesTotal = sum.SnapshotID, sum.DataAdded, sum.TotalBytesProcessed
@@ -316,7 +351,16 @@ func Restore(ctx context.Context, cfg protocol.BackupConfig, a protocol.RestoreA
 	if err != nil {
 		return "", err
 	}
-	return target, r.Restore(ctx, a.SnapshotID, target, a.Include)
+	includes := []string{a.Include}
+	if a.Include != "" {
+		// the consistent SQLite copies of what is restored
+		includes = append(includes, filepath.Join(StagingDir(), sqliteDir, a.Include))
+	}
+	if err := r.Restore(ctx, a.SnapshotID, target, includes...); err != nil {
+		return target, err
+	}
+	useSQLiteCopies(target)
+	return target, nil
 }
 
 func sanitize(s string) string {

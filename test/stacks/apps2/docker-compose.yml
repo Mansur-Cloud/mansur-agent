@@ -1,0 +1,23 @@
+services:
+  plausible_db:
+    image: postgres:16-alpine
+    environment: {POSTGRES_PASSWORD: postgres}
+  plausible_events_db:
+    image: clickhouse/clickhouse-server:24.12-alpine
+    volumes: ["event-data:/var/lib/clickhouse"]
+  supabase-db:
+    image: supabase/postgres:15.8.1.085
+    environment: {POSTGRES_PASSWORD: your-super-secret, POSTGRES_DB: postgres}
+  immich-db:
+    image: tensorchord/vchord-postgres:pg16-v0.4.3
+    environment: {POSTGRES_USER: postgres, POSTGRES_PASSWORD: postgres, POSTGRES_DB: immich, POSTGRES_INITDB_ARGS: "--data-checksums"}
+  immich-redis:
+    image: valkey/valkey:8-bookworm
+  wordpress-db:
+    image: mariadb:11
+    environment: {MARIADB_ROOT_PASSWORD: rootwp, MARIADB_DATABASE: wordpress, MARIADB_USER: wp, MARIADB_PASSWORD: wp}
+  wordpress:
+    image: wordpress:latest
+    environment: {WORDPRESS_DB_HOST: wordpress-db, WORDPRESS_DB_USER: wp, WORDPRESS_DB_PASSWORD: wp, WORDPRESS_DB_NAME: wordpress}
+    volumes: ["./wp:/var/www/html"]
+volumes: {event-data: {}}

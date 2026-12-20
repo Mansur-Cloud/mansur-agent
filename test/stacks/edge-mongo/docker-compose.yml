@@ -1,0 +1,11 @@
+services:
+  mongo-auth:
+    image: mongo:7
+    environment: {MONGO_INITDB_ROOT_USERNAME: root, MONGO_INITDB_ROOT_PASSWORD: mpw}
+  mongo-noauth:
+    image: mongo:8
+  mongo-old:
+    image: mongo:4.4
+  bitnami-mongo:
+    image: bitnamilegacy/mongodb:7.0
+    environment: {MONGODB_ROOT_USER: admin, MONGODB_ROOT_PASSWORD: bmpw}

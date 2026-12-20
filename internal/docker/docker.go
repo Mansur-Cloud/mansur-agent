@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 
@@ -137,6 +138,64 @@ func Inspect(ctx context.Context, name string) (Container, error) {
 		}
 	}
 	return Container{}, fmt.Errorf("контейнер %s не найден", name)
+}
+
+// Processes lists the command names (comm, at most 15 characters) of the processes
+// running in a container, as the host sees them: no exec, nothing installed inside needed.
+func Processes(ctx context.Context, name string) ([]string, error) {
+	out, err := sys.Run(ctx, 10*time.Second, "docker", "top", name, "-o", "pid,comm,args")
+	if err != nil {
+		return nil, err
+	}
+	return parseTop(out), nil
+}
+
+// parseTop returns the process names in `docker top -o pid,comm,args`: the kernel's short
+// name (cut to 15 characters) and the program of the command line. Both are needed: a
+// wrapped binary shows as ".postgres-wrapp" in comm (supabase/postgres, built with Nix),
+// and only its command line says "/usr/bin/postgres".
+func parseTop(out string) []string {
+	lines := strings.Split(out, "\n")
+	cols := colStarts(lines[0])
+	seen := map[string]bool{}
+	var names []string
+	add := func(n string) {
+		if n != "" && !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	for _, line := range lines[1:] {
+		if len(cols) < 3 || len(line) <= cols[2] {
+			if f := strings.Fields(line); len(f) >= 2 {
+				add(f[1])
+			}
+			continue
+		}
+		add(strings.TrimSpace(line[cols[1]:cols[2]]))
+		if f := strings.Fields(line[cols[2]:]); len(f) > 0 {
+			add(progName(f[0]))
+		}
+	}
+	return names
+}
+
+// colStarts: where each column of a header line starts (docker aligns rows to it).
+func colStarts(header string) []int {
+	var cols []int
+	for i := range header {
+		if header[i] != ' ' && (i == 0 || header[i-1] == ' ') {
+			cols = append(cols, i)
+		}
+	}
+	return cols
+}
+
+// progName: "postgres: main: checkpointer" (a retitled backend), "/usr/bin/postgres" and
+// ".postgres-wrapped" are all postgres.
+func progName(arg string) string {
+	n := path.Base(strings.TrimSuffix(arg, ":"))
+	return strings.TrimSuffix(strings.TrimPrefix(n, "."), "-wrapped")
 }
 
 // RedisConn is how to reach redis-server inside its container, as it was started.
