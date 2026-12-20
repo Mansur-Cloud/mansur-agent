@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,10 +23,12 @@ import (
 var randRead = rand.Read
 
 type Report struct {
-	Score    int                `json:"score"`
-	OS       string             `json:"os"`
-	Findings []protocol.Finding `json:"findings"`
-	Duration time.Duration      `json:"duration_ns"`
+	Score    int                    `json:"score"`
+	OS       string                 `json:"os"`
+	Findings []protocol.Finding     `json:"findings"`
+	Checks   []protocol.CheckResult `json:"checks"`
+	System   protocol.CheckSystem   `json:"system"`
+	Duration time.Duration          `json:"duration_ns"`
 }
 
 // Run executes all checks. Read-only.
@@ -37,14 +40,69 @@ func Run(ctx context.Context) Report {
 		env.Containers, _ = docker.List(ctx)
 	}
 	var findings []protocol.Finding
+	var results []protocol.CheckResult
 	for _, c := range All() {
+		res := protocol.CheckResult{ID: c.ID, Group: c.Group, Title: c.Title, Status: protocol.CheckOK, Note: c.OK}
 		func() {
-			defer func() { _ = recover() }() // one broken check must not kill the report
-			findings = append(findings, c.Run(env)...)
+			defer func() { // one broken check must not kill the report
+				if recover() != nil {
+					res.Status, res.Note = protocol.CheckSkip, "проверка не смогла выполниться"
+				}
+			}()
+			if c.Applies != nil {
+				if ok, why := c.Applies(env); !ok {
+					res.Status, res.Note = protocol.CheckSkip, why
+					return
+				}
+			}
+			fs := c.Run(env)
+			if len(fs) > 0 {
+				titles := make([]string, 0, len(fs))
+				for _, fd := range fs {
+					titles = append(titles, fd.Title)
+				}
+				res.Status, res.Note = protocol.CheckFail, strings.Join(titles, "; ")
+				findings = append(findings, fs...)
+			}
 		}()
+		results = append(results, res)
 	}
 	pretty, _, _ := sys.OSRelease()
-	return Report{Score: Score(findings), OS: pretty, Findings: findings, Duration: time.Since(start)}
+	return Report{Score: Score(findings), OS: pretty, Findings: findings, Checks: results, System: System(env), Duration: time.Since(start)}
+}
+
+// System collects the anonymous machine summary of a shared report (protocol.CheckSystem).
+func System(e *Env) protocol.CheckSystem {
+	mi := sys.MemInfo()
+	s := protocol.CheckSystem{
+		Kernel:      strings.TrimSpace(sys.ReadFile("/proc/sys/kernel/osrelease")),
+		CPUs:        runtime.NumCPU(),
+		MemoryMB:    mi["MemTotal"] / 1024,
+		SwapMB:      mi["SwapTotal"] / 1024,
+		UptimeHours: int64(sys.Uptime().Hours()),
+		Root:        os.Geteuid() == 0,
+	}
+	if d, err := sys.Disk("/"); err == nil && d.TotalBytes > 0 {
+		s.DiskTotalGB = float64(d.TotalBytes*10>>30) / 10
+		s.DiskUsedPct = float64(int(d.UsedPct*10)) / 10
+	}
+	if f := strings.Fields(sys.ReadFile("/proc/loadavg")); len(f) > 0 {
+		s.Load1, _ = strconv.ParseFloat(f[0], 64)
+	}
+	if e.HasDocker {
+		s.Docker, _ = sys.Run(e.Ctx, 5*time.Second, "docker", "version", "--format", "{{.Server.Version}}")
+		s.Docker = strings.TrimSpace(s.Docker)
+		if s.Docker == "" {
+			s.Docker = "есть"
+		}
+		s.Containers = len(e.Containers)
+		for _, c := range e.Containers {
+			if c.State == "running" {
+				s.ContainersUp++
+			}
+		}
+	}
+	return s
 }
 
 // Score: 100 minus penalties; crit -20, warn -8, info -2.
@@ -119,6 +177,9 @@ func Render(w io.Writer, r Report, color bool, botURL string) {
 		fmt.Fprintf(w, "  %s %s\n", icon, f.Title)
 		if f.Detail != "" {
 			fmt.Fprintf(w, "    %s%s%s\n", c.gray, f.Detail, c.reset)
+		}
+		if len(f.Facts) > 0 {
+			fmt.Fprintf(w, "    %s%s%s\n", c.gray, strings.Join(f.Facts, " · "), c.reset)
 		}
 		if f.FixURL != "" {
 			fmt.Fprintf(w, "    %sКак исправить: %s%s\n", c.gray, f.FixURL, c.reset)
@@ -208,8 +269,12 @@ func SendTelemetry(ctx context.Context, api string, t protocol.CheckTelemetry) e
 	return post(ctx, strings.TrimRight(api, "/")+"/v1/check-telemetry", t, nil)
 }
 
-func Share(ctx context.Context, api string, t protocol.CheckTelemetry, fs []protocol.Finding) (string, error) {
+// Share uploads the report: findings without details, the list of checks and the machine
+// summary. Nothing in it names the server (protocol.CheckReport).
+func Share(ctx context.Context, api string, t protocol.CheckTelemetry, r Report) (string, error) {
 	var resp protocol.CheckReportResponse
-	err := post(ctx, strings.TrimRight(api, "/")+"/v1/check-reports", protocol.CheckReport{CheckTelemetry: t, Findings: ShareableFindings(fs)}, &resp)
+	sysInfo := r.System
+	rep := protocol.CheckReport{CheckTelemetry: t, Findings: ShareableFindings(r.Findings), Checks: r.Checks, System: &sysInfo}
+	err := post(ctx, strings.TrimRight(api, "/")+"/v1/check-reports", rep, &resp)
 	return resp.URL, err
 }
