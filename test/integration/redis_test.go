@@ -29,7 +29,7 @@ func TestRedisDump(t *testing.T) {
 	}
 	valkey := os.Getenv("VALKEY_IMAGE")
 	if valkey == "" {
-		valkey = "valkey/valkey:8-alpine"
+		valkey = "valkey/valkey:9-alpine" // remnawave; writes "VALKEY" RDB, not "REDIS"
 	}
 	sockConf := filepath.Join(t.TempDir(), "valkey.conf")
 	if err := os.WriteFile(sockConf, []byte("port 0\nunixsocket /tmp/valkey.sock\nunixsocketperm 777\nrequirepass s3cret\n"), 0o644); err != nil {
@@ -91,7 +91,7 @@ func TestRedisDump(t *testing.T) {
 				t.Fatalf("dump: %v", err)
 			}
 			b, err := os.ReadFile(filepath.Join(dir, backup.DumpFileName(s)))
-			if err != nil || !strings.HasPrefix(string(b), "REDIS") {
+			if err != nil || !strings.HasPrefix(string(b), "REDIS") && !strings.HasPrefix(string(b), "VALKEY") {
 				t.Fatalf("not an RDB file (%d bytes): %v", len(b), err)
 			}
 		})

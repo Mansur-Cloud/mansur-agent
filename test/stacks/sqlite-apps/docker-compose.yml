@@ -1,0 +1,30 @@
+# Apps that keep everything in one SQLite file, and a writer that commits all the time:
+# the copy has to be a consistent database, not a file caught mid-write.
+services:
+  vaultwarden:
+    image: vaultwarden/server:latest
+    volumes: ["./vw:/data"]
+  uptime-kuma:
+    image: louislam/uptime-kuma:1
+    volumes: ["kuma:/app/data"]
+  writer:
+    image: python:3.13-alpine
+    volumes: ["./live:/data"]
+    command:
+      - python3
+      - -c
+      - |
+        import sqlite3, time
+        c = sqlite3.connect("/data/live.db", isolation_level=None, timeout=30)
+        c.execute("pragma journal_mode=wal")
+        c.execute("create table if not exists a(x)")
+        c.execute("create table if not exists b(x)")
+        while True:
+            c.execute("begin immediate")
+            for _ in range(20):
+                c.execute("insert into a values(randomblob(500))")
+                c.execute("insert into b values(randomblob(500))")
+            c.execute("commit")
+            time.sleep(0.01)
+volumes:
+  kuma:

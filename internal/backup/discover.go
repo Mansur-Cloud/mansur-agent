@@ -3,7 +3,9 @@
 package backup
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path"
 	"sort"
@@ -41,11 +43,21 @@ func imageTag(image string) string {
 	return "latest"
 }
 
+// notServer: tools named after a database that hold no data of their own. Taken for the
+// database, each would fail its dump on every backup: "бэкап не прошёл" for nothing.
+var notServer = []string{"exporter", "backup", "express", "commander", "insight", "admin", "sentinel", "operator", "dump", "cron", "bouncer", "proxy"}
+
 // dbKind classifies a container by its image.
 func dbKind(image string) string {
 	name := imageName(image)
+	for _, w := range notServer {
+		if strings.Contains(name, w) {
+			return ""
+		}
+	}
 	switch {
-	case strings.Contains(name, "postgres") || strings.Contains(name, "postgis") || strings.Contains(name, "timescale") || name == "supabase-postgres":
+	case strings.Contains(name, "postgres") || strings.Contains(name, "postgis") || strings.Contains(name, "timescale") || name == "supabase-postgres" ||
+		strings.HasPrefix(name, "pgvector") || strings.HasPrefix(name, "pgvecto-rs"):
 		return protocol.SourcePostgres
 	case strings.Contains(name, "mysql") || strings.Contains(name, "mariadb") || strings.Contains(name, "percona"):
 		return protocol.SourceMySQL
@@ -53,6 +65,102 @@ func dbKind(image string) string {
 		return protocol.SourceMongo
 	case strings.HasPrefix(name, "redis") || strings.HasPrefix(name, "valkey") || strings.HasPrefix(name, "keydb"):
 		return protocol.SourceRedis
+	}
+	return ""
+}
+
+// serverBins: the main process of a database container. Images not named after their
+// database (pgvector/pgvector, found 2026-12-20: its data volume was copied as raw files
+// instead of a dump) are recognized by the base image's variables plus this command, so a
+// backup sidecar built FROM postgres (it runs cron, not postgres) is not taken for a server.
+var serverBins = map[string]string{
+	"postgres": protocol.SourcePostgres, "mysqld": protocol.SourceMySQL, "mariadbd": protocol.SourceMySQL,
+	"mongod": protocol.SourceMongo, "redis-server": protocol.SourceRedis, "valkey-server": protocol.SourceRedis, "keydb-server": protocol.SourceRedis,
+}
+
+// baseEnv: variables the official images set, inherited by images built on them.
+var baseEnv = map[string]string{
+	"PG_MAJOR": protocol.SourcePostgres, "MYSQL_MAJOR": protocol.SourceMySQL, "MARIADB_VERSION": protocol.SourceMySQL,
+	"MONGO_MAJOR": protocol.SourceMongo, "REDIS_VERSION": protocol.SourceRedis, "VALKEY_VERSION": protocol.SourceRedis,
+}
+
+// bitnamiApps: bitnami images run their server from a run.sh, so BITNAMI_APP_NAME alone decides.
+var bitnamiApps = map[string]string{
+	"postgresql": protocol.SourcePostgres, "mysql": protocol.SourceMySQL, "mariadb": protocol.SourceMySQL,
+	"mongodb": protocol.SourceMongo, "redis": protocol.SourceRedis, "valkey": protocol.SourceRedis,
+}
+
+// serverProcs: the server process of each database, by its command name. What runs in the
+// container decides, not what the image is called: pgvector/pgvector was copied as files
+// for lack of "postgres" in its name, and postgres-exporter, mongo-express or
+// postgres-backup-local were taken for databases and failed their dump on every backup.
+var serverProcs = map[string]string{
+	"postgres": protocol.SourcePostgres, "mysqld": protocol.SourceMySQL, "mariadbd": protocol.SourceMySQL,
+	"mongod": protocol.SourceMongo, "redis-server": protocol.SourceRedis, "valkey-server": protocol.SourceRedis, "keydb-server": protocol.SourceRedis,
+}
+
+// unsupportedProcs: databases found but not dumped; the plan says so instead of keeping quiet.
+var unsupportedProcs = map[string]string{
+	"dragonfly": "Dragonfly", "clickhouse": "ClickHouse", "clickhouse-serv": "ClickHouse", "clickhouse-server": "ClickHouse",
+	"cockroach": "CockroachDB", "influxd": "InfluxDB",
+}
+
+// containerKinds: the databases running in a container, and the name of one it found but
+// cannot dump. A container can hold several (all-in-one images: GitLab, Discourse).
+func containerKinds(ctx context.Context, c docker.Container) (kinds []string, unsupported string) {
+	procs, err := docker.Processes(ctx, c.Name)
+	if err != nil {
+		// no `docker top` (rootless, a restricted socket): fall back on the image
+		k := dbKind(c.Image)
+		if k == "" {
+			k = dbKindRunning(c)
+		}
+		if k != "" {
+			kinds = append(kinds, k)
+		}
+		return kinds, ""
+	}
+	seen := map[string]bool{}
+	for _, p := range procs {
+		if k := serverProcs[p]; k != "" && !seen[k] {
+			// redis-server --sentinel only watches other servers and has no data
+			if k == protocol.SourceRedis && strings.Contains(strings.Join(c.Args, " "), "sentinel") {
+				continue
+			}
+			seen[k] = true
+			kinds = append(kinds, k)
+		}
+		if n := unsupportedProcs[p]; n != "" {
+			unsupported = n
+		}
+	}
+	return kinds, unsupported
+}
+
+// dbKindRunning recognizes a database container whose image name says nothing.
+func dbKindRunning(c docker.Container) string {
+	if k := bitnamiApps[c.EnvVar("BITNAMI_APP_NAME")]; k != "" {
+		return k
+	}
+	for _, a := range c.Args {
+		k := serverBins[path.Base(a)]
+		if k == "" {
+			continue
+		}
+		for key, kind := range baseEnv {
+			if kind == k && c.EnvVar(key) != "" {
+				return k
+			}
+		}
+	}
+	return ""
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
 	}
 	return ""
 }
@@ -77,6 +185,7 @@ func isSystemPath(p string) bool {
 // but cannot be backed up automatically; the bot shows them to the user.
 func Discover(ctx context.Context) ([]protocol.Source, []string) {
 	var out []protocol.Source
+	var dockerNotes []string
 	seen := map[string]bool{}
 	add := func(s protocol.Source) {
 		if s.Kind == protocol.SourcePath {
@@ -95,27 +204,38 @@ func Discover(ctx context.Context) ([]protocol.Source, []string) {
 			if c.State != "running" || strings.HasPrefix(c.Name, "mansur-rt-") {
 				continue
 			}
-			switch kind := dbKind(c.Image); kind {
-			case protocol.SourcePostgres:
-				user := c.EnvVar("POSTGRES_USER")
-				if user == "" {
-					user = "postgres"
-				}
-				def := c.EnvVar("POSTGRES_DB")
-				if def == "" {
-					def = user // the official image creates a database named after the user
-				}
+			// the compose project: docker-compose.yml, .env, app code. Also for a project of
+			// databases only: their data dirs inside it are left out at backup time (dataDirs).
+			if c.ComposeDir != "" && !isSystemPath(c.ComposeDir) {
+				add(protocol.Source{Kind: protocol.SourcePath, Path: c.ComposeDir})
+			}
+			kinds, unsupported := containerKinds(ctx, c)
+			if unsupported != "" {
+				dockerNotes = append(dockerNotes, fmt.Sprintf("%s в контейнере %s: дамп этой базы агент не делает, её файлы копируются как есть, без проверки восстановления.", unsupported, c.Name))
+			}
+			var data []string // the databases' own files: the dump holds them
+			for _, kind := range kinds {
 				version := dbVersion(ctx, c, kind)
-				// every database in the container, not only POSTGRES_DB: apps often create more
-				for _, db := range pgDatabases(ctx, c, user, def) {
-					add(protocol.Source{Kind: kind, Container: c.Name, Database: db, User: user, Version: version, Image: c.Image})
+				src := protocol.Source{Kind: kind, Container: c.Name, Version: version, Image: c.Image}
+				if kind == protocol.SourcePostgres {
+					src.User = firstNonEmpty(c.EnvVar("POSTGRES_USER"), c.EnvVar("POSTGRESQL_USERNAME"), c.EnvVar("POSTGRESQL_USER"), "postgres")
+					// the official image creates a database named after the user; bitnami: POSTGRESQL_DATABASE
+					src.Database = firstNonEmpty(c.EnvVar("POSTGRES_DB"), c.EnvVar("POSTGRESQL_DATABASE"), src.User)
+					// every database in the container, not only POSTGRES_DB: apps often create more
+					for _, db := range pgDatabases(ctx, src) {
+						s := src
+						s.Database = db
+						add(s)
+					}
+				} else {
+					add(src)
 				}
-				continue
-			case protocol.SourceMySQL, protocol.SourceMongo, protocol.SourceRedis:
-				add(protocol.Source{Kind: kind, Container: c.Name, Version: dbVersion(ctx, c, kind), Image: c.Image})
-				continue
+				data = append(data, dataDirOrDefault(ctx, src)...)
 			}
 			for _, m := range c.Mounts {
+				if overlaps(m.Source, data) {
+					continue
+				}
 				switch {
 				case m.Type == "volume" && m.Source != "":
 					add(protocol.Source{Kind: protocol.SourceVolume, Path: m.Source, Container: c.Name})
@@ -123,15 +243,17 @@ func Discover(ctx context.Context) ([]protocol.Source, []string) {
 					add(protocol.Source{Kind: protocol.SourcePath, Path: m.Source, Container: c.Name})
 				}
 			}
-			// the compose project: docker-compose.yml, .env, app code
-			if c.ComposeDir != "" && !isSystemPath(c.ComposeDir) {
-				add(protocol.Source{Kind: protocol.SourcePath, Path: c.ComposeDir})
-			}
 		}
 	}
 	native, notes := discoverNative(ctx)
+	notes = append(dockerNotes, notes...)
 	for _, s := range native {
 		add(s)
+	}
+	for _, p := range appDataPaths {
+		if fi, err := os.Stat(sys.Path(p)); err == nil && fi.IsDir() && !coveredBy(out, p) {
+			add(protocol.Source{Kind: protocol.SourcePath, Path: p})
+		}
 	}
 	for _, p := range siteRoots() {
 		if !coveredBy(out, p) {
@@ -141,6 +263,19 @@ func Discover(ctx context.Context) ([]protocol.Source, []string) {
 	notes = append(notes, panelNotes()...)
 	sort.SliceStable(out, func(i, j int) bool { return kindOrder(out[i].Kind) < kindOrder(out[j].Kind) })
 	return out, notes
+}
+
+// appDataPaths: VPN panels and servers installed without Docker by their own scripts.
+// 3x-ui keeps its users, inbounds and keys in /etc/x-ui/x-ui.db, and none of it was in
+// the plan (2026-12-20).
+var appDataPaths = []string{
+	"/etc/x-ui",           // 3x-ui, x-ui
+	"/etc/wireguard",      // WireGuard
+	"/etc/amnezia",        // AmneziaWG
+	"/usr/local/etc/xray", // Xray from the official install script
+	"/etc/sing-box",
+	"/etc/hysteria",
+	"/etc/openvpn",
 }
 
 // coveredBy: a path already in the plan contains p (a compose project inside /var/www).
@@ -185,17 +320,27 @@ func dbVersion(ctx context.Context, c docker.Container, kind string) string {
 	return imageTag(c.Image)
 }
 
-// pgDatabases lists the non-template databases of a Postgres container. Inside the
-// official image local socket connections are trusted, so no password is needed. On any
-// error it falls back to the default database. "postgres" is skipped unless it is the
-// default one (it is usually empty).
-func pgDatabases(ctx context.Context, c docker.Container, user, def string) []string {
-	out, err := sys.Run(ctx, 15*time.Second, "docker", "exec", c.Name, "psql", "-U", user, "-d", def, "-Atc",
-		"SELECT datname FROM pg_database WHERE NOT datistemplate AND datallowconn ORDER BY datname")
-	if err != nil {
-		return []string{def}
+// pgDatabases lists the non-template databases of a Postgres container. On any error it
+// falls back to the default database. "postgres" is skipped unless it is the default one
+// (it is usually empty).
+func pgDatabases(ctx context.Context, s protocol.Source) []string {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	if err := dbExec(ctx, s, `exec psql -U "$U" -d "$D" -Atc "SELECT datname FROM pg_database WHERE NOT datistemplate AND datallowconn ORDER BY datname"`, &out); err != nil {
+		return []string{s.Database}
 	}
-	return parsePgDatabases(out, def)
+	return parsePgDatabases(out.String(), s.Database)
+}
+
+// overlaps: p is one of dirs, inside one, or holds one.
+func overlaps(p string, dirs []string) bool {
+	for _, d := range dirs {
+		if p == d || strings.HasPrefix(p, d+"/") || strings.HasPrefix(d, p+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func parsePgDatabases(out, def string) []string {

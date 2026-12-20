@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Mansur-Cloud/mansur-agent/internal/docker"
 	"github.com/Mansur-Cloud/mansur-agent/protocol"
 )
 
@@ -102,6 +103,52 @@ func TestSourceLabel(t *testing.T) {
 	for want, s := range cases {
 		if got := sourceLabel(s); got != want {
 			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
+func TestIsRDB(t *testing.T) {
+	dir := t.TempDir()
+	cases := map[string]bool{
+		"REDIS0011\xfa": true, // Redis 7, Valkey 8, KeyDB
+		"VALKEY081\xfa": true, // Valkey 9 (remnawave, 2026-12-20)
+		"VALKE":         false,
+		"<html>":        false,
+		"":              false,
+	}
+	for head, want := range cases {
+		p := filepath.Join(dir, "dump.rdb")
+		if err := os.WriteFile(p, []byte(head), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := isRDB(p); got != want {
+			t.Errorf("%q: got %v", head, got)
+		}
+	}
+	if isRDB(filepath.Join(dir, "missing.rdb")) {
+		t.Error("missing file accepted")
+	}
+}
+
+func TestDbKindRunning(t *testing.T) {
+	c := func(env []string, args ...string) docker.Container { return docker.Container{Env: env, Args: args} }
+	cases := []struct {
+		c    docker.Container
+		want string
+	}{
+		// pgvector/pgvector: not named postgres, built FROM postgres
+		{c([]string{"PG_MAJOR=16"}, "docker-entrypoint.sh", "postgres"), protocol.SourcePostgres},
+		{c([]string{"MARIADB_VERSION=1:11.4"}, "docker-entrypoint.sh", "mariadbd"), protocol.SourceMySQL},
+		{c([]string{"VALKEY_VERSION=9.0"}, "docker-entrypoint.sh", "valkey-server", "--port", "0"), protocol.SourceRedis},
+		{c([]string{"BITNAMI_APP_NAME=postgresql"}, "/opt/bitnami/scripts/postgresql/entrypoint.sh", "/opt/bitnami/scripts/postgresql/run.sh"), protocol.SourcePostgres},
+		// a backup sidecar built FROM postgres runs cron, not the server
+		{c([]string{"PG_MAJOR=16"}, "/bin/sh", "-c", "exec go-cron"), ""},
+		// an app that happens to run something called postgres without the base image
+		{c(nil, "postgres"), ""},
+	}
+	for _, tc := range cases {
+		if got := dbKindRunning(tc.c); got != tc.want {
+			t.Errorf("%v %v: got %q, want %q", tc.c.Env, tc.c.Args, got, tc.want)
 		}
 	}
 }

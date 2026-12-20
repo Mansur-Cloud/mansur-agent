@@ -1,0 +1,22 @@
+services:
+  bitnami-redis:
+    environment:
+      REDIS_PASSWORD: brp
+    image: bitnamilegacy/redis:7.4
+  keydb:
+    command: keydb-server --requirepass kp --appendonly yes
+    image: eqalpha/keydb:latest
+  redis-aof:
+    command: redis-server --appendonly yes --save ""
+    image: redis:7
+  redis-shpass:
+    command: sh -c 'exec redis-server --requirepass "$$REDIS_PASS"'
+    environment:
+      REDIS_PASS: rp
+    image: redis:7-alpine
+  redis-stack:
+    image: redis/redis-stack-server:latest
+  redis-acl:
+    # the default user is off: only the login the owner gives with db-login works
+    command: redis-server --user default off --user backup on '>bkp' '~*' '&*' '+@all'
+    image: redis:7

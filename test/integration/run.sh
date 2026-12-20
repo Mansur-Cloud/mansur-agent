@@ -32,7 +32,9 @@ if [ -z "${MANSUR_IT_REPO:-}" ]; then
 fi
 
 docker run -d --name mansur-it-db -e POSTGRES_USER=shop -e POSTGRES_PASSWORD=x "$PG_IMAGE" >/dev/null
-for i in $(seq 60); do docker exec mansur-it-db psql -U shop -d shop -c 'select 1' >/dev/null 2>&1 && break; sleep 1; done
+# over TCP: the image's init server listens only on the socket and then shuts down, so a
+# socket check can pass a moment before "the database system is shutting down" (CI, 2026-12-20)
+for i in $(seq 60); do docker exec -e PGPASSWORD=x mansur-it-db psql -h 127.0.0.1 -U shop -d shop -c 'select 1' >/dev/null 2>&1 && break; sleep 1; done
 docker exec mansur-it-db psql -U shop -d shop -qc \
   "create table orders(id serial primary key, total int); insert into orders(total) select g from generate_series(1,1000) g;"
 docker exec mansur-it-db psql -U shop -d shop -qc "create database analytics"
