@@ -65,7 +65,7 @@ var autoFixed = map[string]bool{
 
 func TestAutoFixable(t *testing.T) {
 	src, _ := os.ReadFile("checks.go")
-	calls := regexp.MustCompile(`(?s)\bf\("([a-z0-9_.]+)".*?, (true|false)\)[)}]`).FindAllStringSubmatch(string(src), -1)
+	calls := regexp.MustCompile(`(?s)\bf\("([a-z0-9_.]+)".*?, (true|false)\)[)},\s]`).FindAllStringSubmatch(string(src), -1)
 	if len(calls) != len(findingIDs(t))+countDup(calls) {
 		t.Fatalf("parsed %d f() calls, ids %d", len(calls), len(findingIDs(t)))
 	}

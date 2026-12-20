@@ -139,7 +139,7 @@ func runCheck(ctx context.Context, args []string) error {
 	}
 	t := check.Telemetry(rep, anon, version)
 	if *share {
-		url, err := check.Share(ctx, api(), t, rep.Findings)
+		url, err := check.Share(ctx, api(), t, rep)
 		if err != nil {
 			return fmt.Errorf("не удалось загрузить отчёт: %w", err)
 		}
