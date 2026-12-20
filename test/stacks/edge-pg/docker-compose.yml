@@ -1,0 +1,68 @@
+services:
+  bitnami-pg:
+    environment:
+      POSTGRESQL_DATABASE: appdb
+      POSTGRESQL_PASSWORD: apppass
+      POSTGRESQL_USERNAME: app
+    image: bitnamilegacy/postgresql:16
+  pg-backup-sidecar:
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_HOST: pg-bind
+      POSTGRES_PASSWORD: x
+      POSTGRES_USER: postgres
+      SCHEDULE: '@daily'
+    image: prodrigestivill/postgres-backup-local:16
+  pg-bind:
+    environment:
+      POSTGRES_PASSWORD: x
+    image: postgres:16-alpine
+    volumes:
+    - ./pgdata:/var/lib/postgresql/data
+  pg-port:
+    command:
+    - postgres
+    - -p
+    - '5433'
+    environment:
+      PGPORT: '5433'
+      POSTGRES_PASSWORD: x
+    image: postgres:17-alpine
+  pg-port-noenv:
+    command:
+    - postgres
+    - -p
+    - '5434'
+    environment:
+      POSTGRES_PASSWORD: x
+    image: postgres:17-alpine
+  pg-scram-local:
+    environment:
+      POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
+      POSTGRES_PASSWORD: x
+      POSTGRES_USER: strict
+    image: postgres:16-alpine
+  pg-secretfile:
+    environment:
+      POSTGRES_DB: botdb
+      POSTGRES_PASSWORD_FILE: /run/secrets/pw
+      POSTGRES_USER: bot
+    image: postgres:16-alpine
+    volumes:
+    - ./pw.txt:/run/secrets/pw:ro
+  pgvector:
+    environment:
+      POSTGRES_DB: rag
+      POSTGRES_PASSWORD: x
+      POSTGRES_USER: ai
+    image: pgvector/pgvector:pg16
+  postgis:
+    environment:
+      POSTGRES_PASSWORD: x
+      POSTGRES_USER: geo
+    image: postgis/postgis:16-3.4-alpine
+  timescale:
+    environment:
+      POSTGRES_DB: metrics
+      POSTGRES_PASSWORD: x
+    image: timescale/timescaledb:latest-pg16

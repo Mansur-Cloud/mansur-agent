@@ -165,21 +165,27 @@ func verifySQLDump(ctx context.Context, s protocol.Source, file string) (int, in
 		// under host memory pressure the kernel kills the check, not the owner's services
 		"--oom-score-adj", "1000",
 		"-v", filepath.Dir(file) + ":/restore:ro"}
-	var ready, load, countTables, topTables string
+	var ready, load, countTables, topTables, dumpTables string
 	switch s.Kind {
 	case protocol.SourcePostgres:
-		runArgs = append(runArgs, "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-e", "POSTGRES_PASSWORD=mansur", "-e", "POSTGRES_USER=postgres")
-		ready = `psql -U postgres -tAc "select 1"`
-		load = `createdb -U postgres mansur_rt && pg_restore -U postgres --no-owner --no-acl -d mansur_rt /restore/` + filepath.Base(file)
+		// bitnami takes POSTGRES_PASSWORD but not the trust method, so psql inside gets PGPASSWORD.
+		// The image's own POSTGRES_USER stays: supabase/postgres initializes as supabase_admin
+		// and does not start under another name.
+		runArgs = append(runArgs, "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-e", "POSTGRES_PASSWORD=mansur", "-e", "PGPASSWORD=mansur")
+		ready = `psql -U "${POSTGRES_USER:-postgres}" -d postgres -tAc "select 1"`
+		load = `createdb -U "${POSTGRES_USER:-postgres}" mansur_rt && pg_restore -U "${POSTGRES_USER:-postgres}" --no-owner --no-acl -d mansur_rt /restore/` + filepath.Base(file)
+		dumpTables = `pg_restore -l /restore/` + filepath.Base(file) + ` | grep -c " TABLE "`
 		where := `schemaname NOT IN ('pg_catalog','information_schema')`
-		countTables = `psql -U postgres -d mansur_rt -tAc "select count(*) from pg_tables where ` + where + `"`
-		topTables = `psql -U postgres -d mansur_rt -tAc "select format('%I.%I', schemaname, tablename) from pg_tables where ` + where +
+		countTables = `psql -U "${POSTGRES_USER:-postgres}" -d mansur_rt -tAc "select count(*) from pg_tables where ` + where + `"`
+		topTables = `psql -U "${POSTGRES_USER:-postgres}" -d mansur_rt -tAc "select format('%I.%I', schemaname, tablename) from pg_tables where ` + where +
 			` order by pg_total_relation_size(format('%I.%I', schemaname, tablename)) desc limit 5"`
 	case protocol.SourceMySQL:
-		runArgs = append(runArgs, "-e", "MYSQL_ALLOW_EMPTY_PASSWORD=yes", "-e", "MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1")
+		runArgs = append(runArgs, "-e", "MYSQL_ALLOW_EMPTY_PASSWORD=yes", "-e", "MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1", "-e", "ALLOW_EMPTY_PASSWORD=yes")
 		cli := `$(command -v mariadb || command -v mysql)`
 		ready = cli + ` -uroot -e "select 1"`
 		load = cli + ` -uroot < /restore/` + filepath.Base(file)
+		// tables of the owner's databases: an --all-databases dump also creates mysql.* (\140 is a backtick)
+		dumpTables = `awk '/^USE /{d=$2; gsub("[\140;]","",d)} /^CREATE TABLE/ && d!="mysql" && d!="sys" && d!="performance_schema" {n++} END{print n+0}' /restore/` + filepath.Base(file)
 		where := `table_schema NOT IN ('mysql','information_schema','performance_schema','sys')`
 		countTables = cli + ` -uroot -N -e "select count(*) from information_schema.tables where table_type='BASE TABLE' and ` + where + `"`
 		// no backticks here: inside sh double quotes they are command substitution
@@ -216,13 +222,19 @@ func verifySQLDump(ctx context.Context, s protocol.Source, file string) (int, in
 		}
 		time.Sleep(2 * time.Second)
 	}
-	_, loadErr := dockerExec(ctx, name, 2*time.Hour, load)
+	// as root: images that run as their own user (percona, bitnami) cannot read the
+	// restored dump, which is root's and 0600 ("Permission denied", 2026-12-20)
+	_, loadErr := sys.Run(ctx, 2*time.Hour, "docker", "exec", "-u", "0", name, "sh", "-c", load)
 
 	out, err := dockerExec(ctx, name, time.Minute, countTables)
 	tables, _ := strconv.Atoi(strings.TrimSpace(out))
 	if err != nil || tables == 0 {
 		if loadErr != nil {
 			return 0, 0, fmt.Errorf("дамп не загрузился: %w", loadErr)
+		}
+		// an app that has not created its tables yet (fresh install) is not a broken backup
+		if n, _ := sys.Run(ctx, time.Minute, "docker", "exec", "-u", "0", name, "sh", "-c", dumpTables); strings.TrimSpace(n) == "0" {
+			return 0, 0, nil
 		}
 		return 0, 0, errors.New("после восстановления в базе нет таблиц")
 	}
@@ -232,7 +244,7 @@ func verifySQLDump(ctx context.Context, s protocol.Source, file string) (int, in
 	for _, t := range strings.Fields(top) {
 		var countQ string
 		if s.Kind == protocol.SourcePostgres {
-			countQ = `psql -U postgres -d mansur_rt -tAc 'select count(*) from ` + t + `'`
+			countQ = `psql -U "${POSTGRES_USER:-postgres}" -d mansur_rt -tAc 'select count(*) from ` + t + `'`
 		} else {
 			schema, table, _ := strings.Cut(t, ".")
 			countQ = `$(command -v mariadb || command -v mysql) -uroot -N -e 'select count(*) from ` + "`" + schema + "`.`" + table + "`'"

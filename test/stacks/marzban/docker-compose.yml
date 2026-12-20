@@ -1,0 +1,26 @@
+services:
+  marzban:
+    image: gozargah/marzban:latest
+    restart: always
+    env_file: .env
+    network_mode: host
+    volumes:
+      - ./data:/var/lib/marzban
+    depends_on: [mysql]
+  mysql:
+    image: mysql:lts
+    env_file: .env
+    network_mode: host
+    restart: always
+    command:
+      - --mysqlx=OFF
+      - --bind-address=127.0.0.1
+      - --character_set_server=utf8mb4
+      - --collation_server=utf8mb4_unicode_ci
+      - --host-cache-size=0
+      - --innodb-open-files=1024
+      - --innodb-buffer-pool-size=256M
+    environment:
+      MYSQL_DATABASE: marzban
+    volumes:
+      - ./data/mysql:/var/lib/mysql

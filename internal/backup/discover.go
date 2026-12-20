@@ -41,11 +41,21 @@ func imageTag(image string) string {
 	return "latest"
 }
 
+// notServer: tools named after a database that hold no data of their own. Taken for the
+// database, each would fail its dump on every backup: "бэкап не прошёл" for nothing.
+var notServer = []string{"exporter", "backup", "express", "commander", "insight", "admin", "sentinel", "operator", "dump", "cron", "bouncer", "proxy"}
+
 // dbKind classifies a container by its image.
 func dbKind(image string) string {
 	name := imageName(image)
+	for _, w := range notServer {
+		if strings.Contains(name, w) {
+			return ""
+		}
+	}
 	switch {
-	case strings.Contains(name, "postgres") || strings.Contains(name, "postgis") || strings.Contains(name, "timescale") || name == "supabase-postgres":
+	case strings.Contains(name, "postgres") || strings.Contains(name, "postgis") || strings.Contains(name, "timescale") || name == "supabase-postgres" ||
+		strings.HasPrefix(name, "pgvector") || strings.HasPrefix(name, "pgvecto-rs"):
 		return protocol.SourcePostgres
 	case strings.Contains(name, "mysql") || strings.Contains(name, "mariadb") || strings.Contains(name, "percona"):
 		return protocol.SourceMySQL
@@ -53,6 +63,55 @@ func dbKind(image string) string {
 		return protocol.SourceMongo
 	case strings.HasPrefix(name, "redis") || strings.HasPrefix(name, "valkey") || strings.HasPrefix(name, "keydb"):
 		return protocol.SourceRedis
+	}
+	return ""
+}
+
+// serverBins: the main process of a database container. Images not named after their
+// database (pgvector/pgvector, found 2026-12-20: its data volume was copied as raw files
+// instead of a dump) are recognized by the base image's variables plus this command, so a
+// backup sidecar built FROM postgres (it runs cron, not postgres) is not taken for a server.
+var serverBins = map[string]string{
+	"postgres": protocol.SourcePostgres, "mysqld": protocol.SourceMySQL, "mariadbd": protocol.SourceMySQL,
+	"mongod": protocol.SourceMongo, "redis-server": protocol.SourceRedis, "valkey-server": protocol.SourceRedis, "keydb-server": protocol.SourceRedis,
+}
+
+// baseEnv: variables the official images set, inherited by images built on them.
+var baseEnv = map[string]string{
+	"PG_MAJOR": protocol.SourcePostgres, "MYSQL_MAJOR": protocol.SourceMySQL, "MARIADB_VERSION": protocol.SourceMySQL,
+	"MONGO_MAJOR": protocol.SourceMongo, "REDIS_VERSION": protocol.SourceRedis, "VALKEY_VERSION": protocol.SourceRedis,
+}
+
+// bitnamiApps: bitnami images run their server from a run.sh, so BITNAMI_APP_NAME alone decides.
+var bitnamiApps = map[string]string{
+	"postgresql": protocol.SourcePostgres, "mysql": protocol.SourceMySQL, "mariadb": protocol.SourceMySQL,
+	"mongodb": protocol.SourceMongo, "redis": protocol.SourceRedis, "valkey": protocol.SourceRedis,
+}
+
+// dbKindRunning recognizes a database container whose image name says nothing.
+func dbKindRunning(c docker.Container) string {
+	if k := bitnamiApps[c.EnvVar("BITNAMI_APP_NAME")]; k != "" {
+		return k
+	}
+	for _, a := range c.Args {
+		k := serverBins[path.Base(a)]
+		if k == "" {
+			continue
+		}
+		for key, kind := range baseEnv {
+			if kind == k && c.EnvVar(key) != "" {
+				return k
+			}
+		}
+	}
+	return ""
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
 	}
 	return ""
 }
@@ -95,16 +154,20 @@ func Discover(ctx context.Context) ([]protocol.Source, []string) {
 			if c.State != "running" || strings.HasPrefix(c.Name, "mansur-rt-") {
 				continue
 			}
-			switch kind := dbKind(c.Image); kind {
+			// the compose project: docker-compose.yml, .env, app code. Also for a project of
+			// databases only: their data dirs inside it are left out at backup time (dataDirs).
+			if c.ComposeDir != "" && !isSystemPath(c.ComposeDir) {
+				add(protocol.Source{Kind: protocol.SourcePath, Path: c.ComposeDir})
+			}
+			kind := dbKind(c.Image)
+			if kind == "" {
+				kind = dbKindRunning(c)
+			}
+			switch kind {
 			case protocol.SourcePostgres:
-				user := c.EnvVar("POSTGRES_USER")
-				if user == "" {
-					user = "postgres"
-				}
-				def := c.EnvVar("POSTGRES_DB")
-				if def == "" {
-					def = user // the official image creates a database named after the user
-				}
+				user := firstNonEmpty(c.EnvVar("POSTGRES_USER"), c.EnvVar("POSTGRESQL_USERNAME"), c.EnvVar("POSTGRESQL_USER"), "postgres")
+				// the official image creates a database named after the user; bitnami: POSTGRESQL_DATABASE
+				def := firstNonEmpty(c.EnvVar("POSTGRES_DB"), c.EnvVar("POSTGRESQL_DATABASE"), user)
 				version := dbVersion(ctx, c, kind)
 				// every database in the container, not only POSTGRES_DB: apps often create more
 				for _, db := range pgDatabases(ctx, c, user, def) {
@@ -123,15 +186,16 @@ func Discover(ctx context.Context) ([]protocol.Source, []string) {
 					add(protocol.Source{Kind: protocol.SourcePath, Path: m.Source, Container: c.Name})
 				}
 			}
-			// the compose project: docker-compose.yml, .env, app code
-			if c.ComposeDir != "" && !isSystemPath(c.ComposeDir) {
-				add(protocol.Source{Kind: protocol.SourcePath, Path: c.ComposeDir})
-			}
 		}
 	}
 	native, notes := discoverNative(ctx)
 	for _, s := range native {
 		add(s)
+	}
+	for _, p := range appDataPaths {
+		if fi, err := os.Stat(sys.Path(p)); err == nil && fi.IsDir() && !coveredBy(out, p) {
+			add(protocol.Source{Kind: protocol.SourcePath, Path: p})
+		}
 	}
 	for _, p := range siteRoots() {
 		if !coveredBy(out, p) {
@@ -141,6 +205,19 @@ func Discover(ctx context.Context) ([]protocol.Source, []string) {
 	notes = append(notes, panelNotes()...)
 	sort.SliceStable(out, func(i, j int) bool { return kindOrder(out[i].Kind) < kindOrder(out[j].Kind) })
 	return out, notes
+}
+
+// appDataPaths: VPN panels and servers installed without Docker by their own scripts.
+// 3x-ui keeps its users, inbounds and keys in /etc/x-ui/x-ui.db, and none of it was in
+// the plan (2026-12-20).
+var appDataPaths = []string{
+	"/etc/x-ui",           // 3x-ui, x-ui
+	"/etc/wireguard",      // WireGuard
+	"/etc/amnezia",        // AmneziaWG
+	"/usr/local/etc/xray", // Xray from the official install script
+	"/etc/sing-box",
+	"/etc/hysteria",
+	"/etc/openvpn",
 }
 
 // coveredBy: a path already in the plan contains p (a compose project inside /var/www).
@@ -190,8 +267,8 @@ func dbVersion(ctx context.Context, c docker.Container, kind string) string {
 // error it falls back to the default database. "postgres" is skipped unless it is the
 // default one (it is usually empty).
 func pgDatabases(ctx context.Context, c docker.Container, user, def string) []string {
-	out, err := sys.Run(ctx, 15*time.Second, "docker", "exec", c.Name, "psql", "-U", user, "-d", def, "-Atc",
-		"SELECT datname FROM pg_database WHERE NOT datistemplate AND datallowconn ORDER BY datname")
+	out, err := sys.Run(ctx, 15*time.Second, "docker", "exec", "-e", "MANSUR_PG_USER="+user, c.Name, "sh", "-c",
+		pgEnv+`exec psql -U "$U" -d "$1" -Atc "SELECT datname FROM pg_database WHERE NOT datistemplate AND datallowconn ORDER BY datname"`, "sh", def)
 	if err != nil {
 		return []string{def}
 	}

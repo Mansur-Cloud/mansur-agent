@@ -228,6 +228,7 @@ func run(ctx context.Context, cfg protocol.BackupConfig, trigger string, verify 
 
 	paths := []string{staging}
 	var dumpErrs []string
+	dumped, failed := map[string]string{}, map[string]bool{}
 	for _, s := range cfg.Sources {
 		res.Sources = append(res.Sources, s.Key())
 		switch s.Kind {
@@ -238,9 +239,14 @@ func run(ctx context.Context, cfg protocol.BackupConfig, trigger string, verify 
 				res.Missing = append(res.Missing, s.Path)
 			}
 		default:
-			if err := Dump(ctx, s, staging); err != nil {
+			err := Dump(ctx, s, staging)
+			if err != nil {
 				dumpErrs = append(dumpErrs, fmt.Sprintf("%s: %v", sourceLabel(s), err))
-			} else if verify {
+				failed[s.Container] = true // its raw files stay in the file backup: better than nothing
+			} else if s.Container != "" {
+				dumped[s.Container] = s.Kind
+			}
+			if err == nil && verify {
 				if err := verifyDump(ctx, s, filepath.Join(staging, DumpFileName(s)), &rt); err != nil {
 					rtProblems = append(rtProblems, fmt.Sprintf("%s: %v", sourceLabel(s), err))
 				}
@@ -253,6 +259,11 @@ func run(ctx context.Context, cfg protocol.BackupConfig, trigger string, verify 
 		}
 	}
 	excludes := append(append([]string{}, DefaultExcludes...), cfg.Excludes...)
+	for c, kind := range dumped {
+		if !failed[c] {
+			excludes = append(excludes, dataDirs(ctx, c, kind)...)
+		}
+	}
 	sum, err := r.Backup(ctx, paths, excludes, []string{"mansur", trigger})
 	res.FinishedAt = time.Now().UTC()
 	res.SnapshotID, res.BytesAdded, res.BytesTotal = sum.SnapshotID, sum.DataAdded, sum.TotalBytesProcessed
