@@ -1,0 +1,3 @@
+/var/lib/postgresql
+/var/lib/mysql
+/var/lib/redis

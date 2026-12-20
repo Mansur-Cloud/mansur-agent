@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/Mansur-Cloud/mansur-agent/internal/docker"
+	"github.com/Mansur-Cloud/mansur-agent/internal/sys"
 	"github.com/Mansur-Cloud/mansur-agent/protocol"
 )
 
@@ -21,8 +21,12 @@ var dumpExt = map[string]string{
 // DumpFileName is stable so the restore test can find dumps inside a snapshot.
 func DumpFileName(s protocol.Source) string {
 	host := s.Container
-	if host == "" {
+	switch {
+	case host != "":
+	case s.Port != 0:
 		host = fmt.Sprintf("host%d", s.Port)
+	default: // on the host, a unix socket only
+		host = "host_" + s.Path
 	}
 	name := s.Kind + "__" + sanitize(host)
 	if s.Database != "" {
@@ -51,16 +55,7 @@ func Dump(ctx context.Context, s protocol.Source, dir string) (err error) {
 		return err
 	}
 	defer f.Close()
-	if s.Container == "" {
-		// stdout goes to a file we opened as root: the postgres user needs no access to staging
-		if err := dumpNative(ctx, s, f); err != nil {
-			return err
-		}
-		if st, err := f.Stat(); err == nil && st.Size() == 0 {
-			return fmt.Errorf("пустой дамп")
-		}
-		return nil
-	}
+	// stdout goes to a file we opened as root: the server's user needs no access to staging
 	if err := dbExec(ctx, s, dumpAction[s.Kind], f); err != nil {
 		return err
 	}
@@ -89,6 +84,8 @@ func sourceLabel(s protocol.Source) string {
 		name += " в контейнере " + s.Container
 	case s.Port != 0:
 		name += fmt.Sprintf(" на порту %d", s.Port)
+	case s.Path != "":
+		name += " на сокете " + s.Path
 	}
 	if s.Database != "" {
 		name += ", база " + s.Database
@@ -104,19 +101,27 @@ var defaultDataDirs = map[string][]string{
 	protocol.SourceRedis:    {"/data", "/bitnami/redis", "/bitnami/valkey"},
 }
 
-// dataDirOrDefault: the host paths of a database's own files, as the server says (dataDir),
-// else where its image keeps them by default.
+// dataDirOrDefault: the host paths of a planned database's own files.
 func dataDirOrDefault(ctx context.Context, s protocol.Source) []string {
-	if d := dataDir(ctx, s); len(d) > 0 {
-		return d
-	}
-	c, err := docker.Inspect(ctx, s.Container)
+	in, err := resolve(ctx, s)
 	if err != nil {
 		return nil
 	}
+	return instDataDirs(ctx, in, s)
+}
+
+// instDataDirs: as the server says (dataDir), else where its kind keeps them by default.
+func instDataDirs(ctx context.Context, in instance, s protocol.Source) []string {
+	if d := dataDir(ctx, in, s); len(d) > 0 {
+		return d
+	}
 	var out []string
-	for _, d := range defaultDataDirs[s.Kind] {
-		out = append(out, hostPaths(c.Mounts, d)...)
+	for _, d := range defaultDataDirs[in.Kind] {
+		if in.container() {
+			out = append(out, in.hostPathsOf(d)...)
+		} else if sys.Exists(d) {
+			out = append(out, d)
+		}
 	}
 	return out
 }

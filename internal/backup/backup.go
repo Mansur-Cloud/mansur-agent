@@ -246,8 +246,8 @@ func run(ctx context.Context, cfg protocol.BackupConfig, trigger string, verify 
 			err := Dump(ctx, s, staging)
 			if err != nil {
 				dumpErrs = append(dumpErrs, fmt.Sprintf("%s: %v", sourceLabel(s), err))
-				failed[s.Container] = true // its raw files stay in the file backup: better than nothing
-			} else if s.Container != "" {
+				failed[loginKey(s)] = true // its raw files stay in the file backup: better than nothing
+			} else {
 				dumped = append(dumped, s)
 			}
 			if err == nil && verify {
@@ -258,8 +258,12 @@ func run(ctx context.Context, cfg protocol.BackupConfig, trigger string, verify 
 		}
 	}
 	excludes := append(append([]string{}, DefaultExcludes...), cfg.Excludes...)
+	// the raw files of every dumped server, in a container or on the host (one server, many
+	// databases: asked once)
+	asked := map[string]bool{}
 	for _, s := range dumped {
-		if !failed[s.Container] {
+		if k := loginKey(s); !failed[k] && !asked[k] {
+			asked[k] = true
 			excludes = append(excludes, dataDirOrDefault(ctx, s)...)
 		}
 	}
