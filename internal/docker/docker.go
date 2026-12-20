@@ -139,21 +139,43 @@ func Inspect(ctx context.Context, name string) (Container, error) {
 	return Container{}, fmt.Errorf("контейнер %s не найден", name)
 }
 
-// RedisAuth finds what redis-server was started with: the --requirepass value and the
-// config file path. Redis rewrites its process title, so inside the container
-// /proc/1/cmdline no longer shows them; docker inspect still does.
-func RedisAuth(args []string) (pass, conf string) {
+// RedisConn is how to reach redis-server inside its container, as it was started.
+type RedisConn struct {
+	Pass   string // --requirepass
+	Conf   string // config file path
+	Port   string // --port; "0" means TCP is off
+	Socket string // --unixsocket
+}
+
+// RedisArgs finds what redis-server was started with. Redis rewrites its process title, so
+// inside the container /proc/1/cmdline no longer shows the flags; docker inspect still does.
+// Remnawave runs valkey with "--port 0 --unixsocket /var/run/valkey/valkey.sock": nothing
+// listens on 127.0.0.1:6379 there (found on a real server 2026-12-20).
+func RedisArgs(args []string) RedisConn {
+	var r RedisConn
 	for i, a := range args {
+		next := ""
+		if i+1 < len(args) {
+			next = args[i+1]
+		}
 		switch {
-		case a == "--requirepass" && i+1 < len(args):
-			pass = args[i+1]
+		case a == "--requirepass":
+			r.Pass = next
 		case strings.HasPrefix(a, "--requirepass="):
-			pass = strings.TrimPrefix(a, "--requirepass=")
-		case strings.HasSuffix(a, ".conf") && !strings.HasPrefix(a, "-") && conf == "":
-			conf = a
+			r.Pass = strings.TrimPrefix(a, "--requirepass=")
+		case a == "--port":
+			r.Port = next
+		case strings.HasPrefix(a, "--port="):
+			r.Port = strings.TrimPrefix(a, "--port=")
+		case a == "--unixsocket":
+			r.Socket = next
+		case strings.HasPrefix(a, "--unixsocket="):
+			r.Socket = strings.TrimPrefix(a, "--unixsocket=")
+		case strings.HasSuffix(a, ".conf") && !strings.HasPrefix(a, "-") && r.Conf == "":
+			r.Conf = a
 		}
 	}
-	return pass, conf
+	return r
 }
 
 // Logs returns the last n lines of stdout+stderr.
