@@ -105,3 +105,26 @@ func TestSourceLabel(t *testing.T) {
 		}
 	}
 }
+
+func TestIsRDB(t *testing.T) {
+	dir := t.TempDir()
+	cases := map[string]bool{
+		"REDIS0011\xfa": true, // Redis 7, Valkey 8, KeyDB
+		"VALKEY081\xfa": true, // Valkey 9 (remnawave, 2026-12-20)
+		"VALKE":         false,
+		"<html>":        false,
+		"":              false,
+	}
+	for head, want := range cases {
+		p := filepath.Join(dir, "dump.rdb")
+		if err := os.WriteFile(p, []byte(head), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := isRDB(p); got != want {
+			t.Errorf("%q: got %v", head, got)
+		}
+	}
+	if isRDB(filepath.Join(dir, "missing.rdb")) {
+		t.Error("missing file accepted")
+	}
+}
