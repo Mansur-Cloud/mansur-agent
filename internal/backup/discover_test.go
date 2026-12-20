@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/Mansur-Cloud/mansur-agent/internal/docker"
-	"github.com/Mansur-Cloud/mansur-agent/protocol"
 )
 
 func TestParsePgDatabases(t *testing.T) {
@@ -21,36 +20,6 @@ func TestParsePgDatabases(t *testing.T) {
 	for _, c := range cases {
 		if got := parsePgDatabases(c.out, c.def); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("parsePgDatabases(%q, %q) = %v, want %v", c.out, c.def, got, c.want)
-		}
-	}
-}
-
-func TestDbKind(t *testing.T) {
-	cases := map[string]string{
-		"postgres:16-alpine":                           protocol.SourcePostgres,
-		"pgvector/pgvector:pg16":                       protocol.SourcePostgres,
-		"tensorchord/vchord-postgres:pg16-v0.4.3":      protocol.SourcePostgres,
-		"bitnamilegacy/postgresql:16":                  protocol.SourcePostgres,
-		"mariadb:11":                                   protocol.SourceMySQL,
-		"percona/percona-server:8.0":                   protocol.SourceMySQL,
-		"mongo:7":                                      protocol.SourceMongo,
-		"valkey/valkey:9-alpine":                       protocol.SourceRedis,
-		"eqalpha/keydb:latest":                         protocol.SourceRedis,
-		"redis/redis-stack-server:latest":              protocol.SourceRedis,
-		"prodrigestivill/postgres-backup-local:16":     "",
-		"prometheuscommunity/postgres-exporter:latest": "",
-		"prom/mysqld-exporter":                         "",
-		"oliver006/redis_exporter":                     "",
-		"percona/mongodb_exporter:0.40":                "",
-		"mongo-express:latest":                         "",
-		"rediscommander/redis-commander":               "",
-		"redis/redisinsight:latest":                    "",
-		"bitnami/redis-sentinel:7.2":                   "",
-		"edoburu/pgbouncer":                            "",
-	}
-	for image, want := range cases {
-		if got := dbKind(image); got != want {
-			t.Errorf("%s: got %q, want %q", image, got, want)
 		}
 	}
 }

@@ -45,12 +45,34 @@ func TestStack(t *testing.T) {
 			}
 		}
 	}
+	// stacks without compose (run.sh: up.sh, down.sh): containers of other runtimes by name,
+	// "host" for databases on the server itself; db-logins by `mansur db-login` key
+	dir := os.Getenv("STACK_DIR")
+	for _, name := range lines(filepath.Join(dir, "containers")) {
+		mine[name] = true
+	}
+	for _, line := range lines(filepath.Join(dir, "db-logins")) {
+		if f := strings.Fields(line); len(f) == 3 {
+			if f[1] == "-" {
+				f[1] = ""
+			}
+			if err := state.SaveDBLogin(f[0], f[1], f[2]); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	all, notes := backup.Discover(ctx)
 	var srcs []protocol.Source
 	for _, s := range all {
-		if mine[s.Container] || (s.Kind == protocol.SourcePath && strings.Contains(s.Path, "stacks/"+stack)) {
+		onHost := stack == "host" && s.Container == "" && (s.Port != 0 || s.Path != "") && s.Kind != protocol.SourcePath && s.Kind != protocol.SourceVolume && s.Kind != protocol.SourceSQLite
+		if mine[s.Container] || onHost || (s.Kind == protocol.SourcePath && strings.Contains(s.Path, "stacks/"+stack)) {
 			srcs = append(srcs, s)
 		}
+	}
+	// folders that hold the databases' own files: backed up, but without those files
+	paths := lines(filepath.Join(dir, "paths"))
+	for _, p := range paths {
+		srcs = append(srcs, protocol.Source{Kind: protocol.SourcePath, Path: p})
 	}
 	out := map[string]any{"stack": stack, "notes": notes}
 	var lines []string
@@ -66,6 +88,9 @@ func TestStack(t *testing.T) {
 		rt := backup.RestoreTest(ctx, cfg, res.BytesTotal)
 		out["full_ok"], out["full_err"], out["full_dbs"], out["full_tables"], out["full_rows"] = rt.OK, rt.Error, rt.Databases, rt.TablesChecked, rt.RowsChecked
 	}
+	if len(paths) > 0 && res.SnapshotID != "" {
+		out["raw_db_files_in_backup"] = rawFiles(ctx, t, cfg, res.SnapshotID, paths)
+	}
 	b, _ := json.MarshalIndent(out, "", "  ")
 	fmt.Println("RESULT " + string(b))
 	if len(srcs) == 0 {
@@ -74,4 +99,48 @@ func TestStack(t *testing.T) {
 	if !res.OK || out["full_ok"] != true {
 		t.Errorf("backup %v (%s), full restore test %v (%v)", res.OK, res.Error, out["full_ok"], out["full_err"])
 	}
+	if n, _ := out["raw_db_files_in_backup"].([]string); len(n) > 0 {
+		t.Errorf("the databases' own files went into the backup: %v", n)
+	}
+}
+
+func lines(file string) []string {
+	b, _ := os.ReadFile(file)
+	var out []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// rawFiles restores the snapshot's copy of paths and lists the database files found there
+// (PG_VERSION, ibdata1, dump.rdb): the dump stands for them, they must be excluded.
+func rawFiles(ctx context.Context, t *testing.T, cfg protocol.BackupConfig, snap string, paths []string) []string {
+	r, err := backup.NewRestic(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := t.TempDir()
+	if err := r.Restore(ctx, snap, target, paths...); err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	kept := false
+	_ = filepath.WalkDir(target, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			switch d.Name() {
+			case "PG_VERSION", "ibdata1", "dump.rdb", "WiredTiger":
+				found = append(found, strings.TrimPrefix(p, target))
+			case "mansur-keep.txt":
+				kept = true
+			}
+		}
+		return nil
+	})
+	if !kept {
+		t.Error("the other files of those folders are not in the backup either")
+	}
+	return found
 }

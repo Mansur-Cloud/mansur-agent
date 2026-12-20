@@ -4,7 +4,7 @@
 //	mansur connect --token T      enroll this server (called by install.sh)
 //	mansur agent                  the service (mansur-agent.service)
 //	mansur backup key             print the backup encryption key (save it somewhere safe)
-//	mansur db-login CONTAINER     give the login of a database whose password is not in its container
+//	mansur db-login KEY           give the login of a database the agent cannot find one for
 //	mansur uninstall              remove the agent; backups in S3 stay yours
 package main
 
@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -89,7 +90,7 @@ func usage() {
   mansur agent                                   запустить агента (systemd)
   mansur backup key                              показать ключ шифрования бэкапов
   mansur backup restic <команда restic>          restic с ключами агента (восстановление вручную)
-  mansur db-login <контейнер> [--remove]         логин базы, если пароля нет в переменных контейнера
+  mansur db-login <контейнер|тип@порт> [--remove] логин базы, если агент не нашёл его сам
   mansur uninstall                               удалить агента (бэкапы в хранилище останутся)
   mansur version`)
 	os.Exit(2)
@@ -297,7 +298,7 @@ func reportUninstall(ctx context.Context, c *client.Client, out io.Writer) {
 // password is not in the container's environment. It stays on this server (ADR-019).
 func runDBLogin(ctx context.Context, args []string) error {
 	if len(args) == 0 || len(args) > 2 || (len(args) == 2 && args[1] != "--remove") {
-		return errors.New("использование: sudo mansur db-login <контейнер> [--remove]")
+		return errors.New("использование: sudo mansur db-login <контейнер или тип@порт> [--remove]")
 	}
 	if os.Geteuid() != 0 {
 		return errors.New("нужен root: sudo mansur db-login " + args[0])
@@ -307,11 +308,12 @@ func runDBLogin(ctx context.Context, args []string) error {
 		if err := state.SaveDBLogin(name, "", ""); err != nil {
 			return err
 		}
-		fmt.Printf("Логин для %s удалён, агент снова ищет его в переменных контейнера.\n", name)
+		fmt.Printf("Логин для %s удалён, агент снова ищет его сам.\n", name)
 		return nil
 	}
-	if _, err := docker.Inspect(ctx, name); err != nil {
-		return err
+	keys := backup.LoginKeys(ctx)
+	if !slices.Contains(keys, name) {
+		return fmt.Errorf("не нашли запущенную базу %s. Сейчас на сервере: %s", name, strings.Join(keys, ", "))
 	}
 	in := bufio.NewReader(os.Stdin)
 	fmt.Print("Пользователь базы (для Redis без ACL нажмите Enter): ")

@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,19 +20,22 @@ import (
 	"github.com/Mansur-Cloud/mansur-agent/protocol"
 )
 
-// How the agent gets into a database that runs in a container.
+// How the agent gets into a database, wherever it runs (instance.go finds it).
 //
-// Everything runs INSIDE the container through `docker exec`, with the container's own
-// client, and the login is found there. The order is the same for every database:
-//  1. a login the owner gave for this container (`mansur db-login`, kept in /etc/mansur/db,
-//     never sent anywhere: ADR-019);
+// Every script runs next to the server: `nsenter` into the namespaces of its process, so it
+// sees the server's own files, sockets and client tools of the same version. On the host
+// that is the host itself; in a container of any runtime it is the container. Postgres
+// scripts run as the server's own user (peer authentication on the host), the rest as root
+// (MariaDB's unix_socket login of root on Debian). The login is found the same way everywhere:
+//  1. a login the owner gave with `mansur db-login` (kept in /etc/mansur/db, never sent anywhere);
 //  2. what the server itself was started with (redis-server --requirepass, its .conf);
-//  3. the image conventions in loginVars below, each also as NAME_FILE (docker secrets);
-//  4. a connection without a password (local trust, peer, a server without auth).
+//  3. the conventions in loginVars below, each also as NAME_FILE (docker secrets);
+//  4. what the system already set up for root: /root/.my.cnf, /etc/mysql/debian.cnf;
+//  5. a connection without a password (local trust, peer, a server without auth).
 //
-// Where the server listens is asked of the server or found on disk (sockets), not assumed.
-// Passwords never appear on a command line of the host: they go in the exec environment
-// (`docker exec -e NAME` takes the value from ours) or on stdin.
+// Where the server listens comes from its own sockets (MANSUR_SOCKET, MANSUR_PORT), not
+// from defaults. Passwords never appear on a command line: they go in the environment or
+// on stdin.
 
 // loginVars: the image conventions, tried in this order. A new image = one line.
 var loginVars = map[string]struct{ user, pass []string }{
@@ -69,22 +75,32 @@ var connect = map[string]string{
 		`D="$(first POSTGRES_DB POSTGRESQL_DATABASE)"; D="${MANSUR_PG_DB:-${D:-$U}}"; ` +
 		`PW="${MANSUR_DB_PASSWORD:-$(first ` + words(loginVars[protocol.SourcePostgres].pass) + `)}"; ` +
 		`if [ -n "$PW" ] && [ -z "${PGPASSWORD:-}" ]; then export PGPASSWORD="$PW"; fi; ` +
-		`s=$(socks '.s.PGSQL.*' | head -1); if [ -n "$s" ]; then export PGHOST="${s%/.s.PGSQL.*}" PGPORT="${s##*.}"; fi; `,
+		`s="${MANSUR_SOCKET:-}"; [ -n "$s" ] || [ -n "${MANSUR_PORT:-}" ] || s=$(socks '.s.PGSQL.*' | head -1); ` +
+		`if [ -n "$s" ]; then export PGHOST="${s%/.s.PGSQL.*}" PGPORT="${s##*.}"; elif [ -n "${MANSUR_PORT:-}" ]; then export PGHOST=127.0.0.1 PGPORT="$MANSUR_PORT"; fi; ` +
+		// peer on the socket lets in only the user of the same name: with a password, TCP
+		`if [ -n "${PGPASSWORD:-}" ] && [ -n "${MANSUR_PORT:-}" ] && ! psql -U "$U" -d "$D" -Atc 'select 1' >/dev/null 2>&1; then export PGHOST=127.0.0.1 PGPORT="$MANSUR_PORT"; fi; `,
 
-	// $C client, $DUMP dump tool, $U/$P login, "$@" what to dump. root first, then the app's
-	// own user limited to its database (--no-tablespaces: MySQL 8 wants PROCESS otherwise).
+	// $C client, $DUMP dump tool, $A login options, "$@" what to dump. The app's own user
+	// (random root password: WordPress, Ghost) dumps only its database (--no-tablespaces:
+	// MySQL 8 wants PROCESS otherwise).
 	protocol.SourceMySQL: shFirst + shSocks +
 		`if command -v mariadb-dump >/dev/null; then DUMP=mariadb-dump; C=mariadb; else DUMP=mysqldump; C=mysql; fi; ` +
-		// MYSQL_PWD, not -p: a process inside a container is in the host's ps with its arguments
-		`ok() { MYSQL_PWD="$2" $C ${SO:+--socket="$SO"} -u"$1" -e 'select 1' >/dev/null 2>&1; }; ` +
-		`SO=; o=$($C -uroot -e 'select 1' 2>&1); case "$o" in *"Can't connect"*) SO=$(socks '*.sock' | head -1);; esac; ` +
-		`U=; set -- --all-databases; ` +
-		`if [ -n "${MANSUR_DB_USER:-}" ] && ok "$MANSUR_DB_USER" "${MANSUR_DB_PASSWORD:-}"; then U=$MANSUR_DB_USER; P=${MANSUR_DB_PASSWORD:-}; ` +
-		`else P=$(first ` + words(loginVars[protocol.SourceMySQL].pass) + `); if ok root "$P"; then U=root; ` +
+		`SO="${MANSUR_SOCKET:-}"; HP=; ` +
+		`if [ -z "$SO" ]; then if [ -n "${MANSUR_PORT:-}" ]; then HP="-h127.0.0.1 -P$MANSUR_PORT"; ` +
+		`else o=$($C -uroot -e 'select 1' 2>&1); case "$o" in *"Can't connect"*) SO=$(socks '*.sock' | grep -v mysqlx | head -1);; esac; fi; fi; ` +
+		// option files first on the command line; MYSQL_PWD, not -p: ps shows arguments
+		`ok() { $C "$@" ${SO:+--socket="$SO"} $HP -e 'select 1' >/dev/null 2>&1; }; ` +
+		`unset MYSQL_PWD; A=; P=; set -- --all-databases; ` +
+		`if [ -n "${MANSUR_DB_USER:-}" ] && MYSQL_PWD="${MANSUR_DB_PASSWORD:-}" ok -u"$MANSUR_DB_USER"; then A="-u$MANSUR_DB_USER"; P="${MANSUR_DB_PASSWORD:-}"; ` +
+		`elif P=$(first ` + words(loginVars[protocol.SourceMySQL].pass) + `); [ -n "$P" ] && MYSQL_PWD="$P" ok -uroot; then A=-uroot; ` +
+		// /root/.my.cnf, or root through the socket's own login (Debian, Ubuntu)
+		`elif P=; ok; then A=; ` +
+		`elif [ -r /etc/mysql/debian.cnf ] && ok --defaults-extra-file=/etc/mysql/debian.cnf; then A=--defaults-extra-file=/etc/mysql/debian.cnf; ` +
+		`elif ok -uroot; then A=-uroot; ` +
 		`else AU=$(first ` + words(mysqlAppLogin.user) + `); AP=$(first ` + words(mysqlAppLogin.pass) + `); DB=$(first ` + words(mysqlAppLogin.db) + `); ` +
-		`if [ -n "$AU" ] && [ -n "$DB" ] && ok "$AU" "$AP"; then U=$AU; P=$AP; set -- --no-tablespaces --databases "$DB"; fi; fi; fi; ` +
-		`if [ -z "$U" ]; then echo "MySQL не пустил ни под одним логином: пробовали root (MYSQL_ROOT_PASSWORD, MARIADB_ROOT_PASSWORD) и MYSQL_USER. $o" >&2; exit 3; fi; ` +
-		`export MYSQL_PWD="$P"; my() { $C ${SO:+--socket="$SO"} -u"$U" "$@"; }; `,
+		`if [ -n "$AU" ] && [ -n "$DB" ] && MYSQL_PWD="$AP" ok -u"$AU"; then A="-u$AU"; P=$AP; set -- --no-tablespaces --databases "$DB"; ` +
+		`else echo "MySQL не пустил ни под одним логином: пробовали root (MYSQL_ROOT_PASSWORD, MARIADB_ROOT_PASSWORD, /root/.my.cnf, /etc/mysql/debian.cnf, сокет) и MYSQL_USER. ${o:-}" >&2; exit 3; fi; fi; ` +
+		`if [ -n "$P" ]; then export MYSQL_PWD="$P"; fi; my() { $C $A ${SO:+--socket="$SO"} $HP "$@"; }; `,
 
 	// $M shell, "$@" login and port. mongod makes /tmp/mongodb-<port>.sock; its name gives the port.
 	protocol.SourceMongo: shFirst +
@@ -92,7 +108,7 @@ var connect = map[string]string{
 		`P="${MANSUR_DB_PASSWORD:-$(first ` + words(loginVars[protocol.SourceMongo].pass) + `)}"; ` +
 		`if [ -n "$P" ] && [ -z "$U" ]; then U=root; fi; ` +
 		`if command -v mongosh >/dev/null; then M=mongosh; else M=mongo; fi; ` +
-		`set --; s=$(ls /tmp/mongodb-*.sock 2>/dev/null | head -1); if [ -n "$s" ]; then p=${s#/tmp/mongodb-}; set -- --port "${p%.sock}"; fi; ` +
+		`set --; if [ -n "${MANSUR_PORT:-}" ]; then set -- --port "$MANSUR_PORT"; else s=$(ls /tmp/mongodb-*.sock 2>/dev/null | head -1); if [ -n "$s" ]; then p=${s#/tmp/mongodb-}; set -- --port "${p%.sock}"; fi; fi; ` +
 		`if [ -n "$U" ]; then set -- "$@" -u "$U" -p "$P" --authenticationDatabase admin; fi; `,
 
 	// r: the client connected. stdin carries what docker inspect shows the server was started
@@ -103,6 +119,8 @@ var connect = map[string]string{
 		`P="${MANSUR_DB_PASSWORD:-${P:-$(first ` + words(loginVars[protocol.SourceRedis].pass) + `)}}"; ` +
 		`cf() { sed -n "s/^[[:space:]]*$1[[:space:]][[:space:]]*//p" "$C" | tail -1 | tr -d '"\r'; }; ` +
 		`if [ -n "$C" ] && [ -r "$C" ]; then [ -n "$P" ] || P=$(cf requirepass); [ -n "$PT" ] || PT=$(cf port); [ -n "$S" ] || S=$(cf unixsocket); fi; ` +
+		// where it really listens beats what its arguments say
+		`[ -z "${MANSUR_SOCKET:-}" ] || S=$MANSUR_SOCKET; [ -z "${MANSUR_PORT:-}" ] || PT=$MANSUR_PORT; ` +
 		`if [ -n "$P" ]; then export REDISCLI_AUTH="$P"; fi; ` +
 		`if command -v redis-cli >/dev/null; then R=redis-cli; elif command -v valkey-cli >/dev/null; then R=valkey-cli; else R=keydb-cli; fi; ` +
 		`[ "$PT" != 0 ] || PT=; ` +
@@ -127,7 +145,7 @@ var connect = map[string]string{
 var dumpAction = map[string]string{
 	// custom format: compressed, restorable table by table (tech doc 5.2)
 	protocol.SourcePostgres: `exec pg_dump -U "$U" -Fc "$D"`,
-	protocol.SourceMySQL:    `exec $DUMP ${SO:+--socket="$SO"} --single-transaction --routines --events -u"$U" "$@"`,
+	protocol.SourceMySQL:    `exec $DUMP $A ${SO:+--socket="$SO"} $HP --single-transaction --routines --events "$@"`,
 	protocol.SourceMongo:    `exec mongodump --archive --gzip "$@"`,
 	// SAVE is synchronous: the RDB file is consistent when it returns
 	protocol.SourceRedis: `r SAVE >/dev/null; ` +
@@ -155,61 +173,199 @@ var pingAction = map[string]string{
 	protocol.SourceRedis:    `true`,
 }
 
-// CheckLogin tries the databases of a container with the login they would get now.
-func CheckLogin(ctx context.Context, container string) (kinds []string, err error) {
-	c, err := docker.Inspect(ctx, container)
-	if err != nil {
-		return nil, err
-	}
-	kinds, _ = containerKinds(ctx, c)
-	if len(kinds) == 0 {
-		return nil, errors.New("в контейнере " + container + " не нашли PostgreSQL, MySQL/MariaDB, MongoDB или Redis")
-	}
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	for _, k := range kinds {
-		if err := dbExec(ctx, protocol.Source{Kind: k, Container: container}, pingAction[k], io.Discard); err != nil {
+// versionAction prints the server's version; Redis also its flavour ("valkey 9.0.1").
+var versionAction = map[string]string{
+	protocol.SourcePostgres: `psql -U "$U" -d "$D" -Atc 'show server_version'`,
+	protocol.SourceMySQL:    `my -N -e 'select version()'`,
+	protocol.SourceMongo:    `$M --quiet "$@" --eval 'db.version()'`,
+	protocol.SourceRedis:    `r INFO server | tr -d '\r' | awk -F: '/^valkey_version:/{v="valkey " $2} /^redis_version:/{r=$2} END{print (v != "" ? v : "redis " r)}'`,
+}
+
+// CheckLogin tries the servers a `mansur db-login` key names (a container, "mysql@3306")
+// with the login they would get now.
+func CheckLogin(ctx context.Context, key string) (kinds []string, err error) {
+	insts, _ := findInstances(ctx)
+	for _, in := range insts {
+		if loginKey(in.source()) != key {
+			continue
+		}
+		kinds = append(kinds, in.Kind)
+		cctx, cancel := context.WithTimeout(ctx, time.Minute)
+		err := instExec(cctx, in, in.source(), pingAction[in.Kind], io.Discard)
+		cancel()
+		if err != nil {
 			return kinds, err
 		}
 	}
+	if len(kinds) == 0 {
+		return nil, errors.New("не нашли запущенную базу " + key + ": это имя контейнера или «тип@порт», как в сообщении об ошибке")
+	}
 	return kinds, nil
+}
+
+// LoginKeys names the running databases for `mansur db-login`.
+func LoginKeys(ctx context.Context) []string {
+	insts, _ := findInstances(ctx)
+	var keys []string
+	for _, in := range insts {
+		if k := loginKey(in.source()); !slices.Contains(keys, k) {
+			keys = append(keys, k)
+		}
+	}
+	return keys
 }
 
 // errAuth: no login worked (exit 3 from connect). The alert then says how to give one.
 var errAuth = errors.New("нет доступа")
 
-// dbExec runs connect + action for a database in a container.
+// dbExec runs connect + action for a planned database, wherever it runs now.
 func dbExec(ctx context.Context, s protocol.Source, action string, stdout io.Writer) error {
-	script := connect[s.Kind]
-	if script == "" {
-		return errors.New("неизвестный тип базы " + s.Kind)
+	in, err := resolve(ctx, s)
+	if err != nil {
+		return err
 	}
-	args := []string{"exec", "-i"}
-	env := os.Environ()
+	return instExec(ctx, in, s, action, stdout)
+}
+
+// loginNames: every variable a login can come from; their NAME_FILE secrets are read here,
+// as root, before the script runs as the server's user.
+func loginNames() []string {
+	var names []string
+	for _, v := range loginVars {
+		names = append(append(names, v.user...), v.pass...)
+	}
+	names = append(append(append(names, mysqlAppLogin.user...), mysqlAppLogin.pass...), mysqlAppLogin.db...)
+	return append(names, "POSTGRES_DB", "POSTGRESQL_DATABASE")
+}
+
+// execEnv is the environment of a script: the server's own (its PATH finds its tools,
+// its variables carry the conventional logins), our login and where the server listens.
+func execEnv(in instance, s protocol.Source) []string {
+	env := append([]string{}, in.Env...)
+	have := map[string]bool{}
+	for _, e := range env {
+		k, _, _ := strings.Cut(e, "=")
+		have[k] = true
+	}
+	if !have["PATH"] {
+		env = append(env, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+	}
+	if !in.container() {
+		env = append(env, "HOME=/root") // /root/.my.cnf
+	}
+	for _, name := range loginNames() {
+		if have[name] {
+			continue
+		}
+		if f := envValue(env, name+"_FILE"); f != "" {
+			if b, err := os.ReadFile(procPath(in.PID, "root", f)); err == nil {
+				env = append(env, name+"="+strings.TrimRight(string(b), "\r\n"))
+			}
+		}
+	}
 	if s.User != "" {
 		env = append(env, "MANSUR_PG_USER="+s.User)
-		args = append(args, "-e", "MANSUR_PG_USER")
 	}
 	if s.Database != "" {
 		env = append(env, "MANSUR_PG_DB="+s.Database)
-		args = append(args, "-e", "MANSUR_PG_DB")
 	}
-	if u, p, ok := state.DBLogin(s.Container); ok {
-		// `-e NAME` without a value: docker takes it from our environment, so the password
-		// is not on a command line that `ps` shows
+	if u, p, ok := state.DBLogin(loginKey(s)); ok {
 		env = append(env, "MANSUR_DB_USER="+u, "MANSUR_DB_PASSWORD="+p)
-		args = append(args, "-e", "MANSUR_DB_USER", "-e", "MANSUR_DB_PASSWORD")
 	}
-	var stdin string
-	if s.Kind == protocol.SourceRedis {
-		if c, err := docker.Inspect(ctx, s.Container); err == nil {
-			rc := docker.RedisArgs(c.Args)
-			stdin = rc.Pass + "\n" + rc.Conf + "\n" + rc.Port + "\n" + rc.Socket + "\n"
+	if sock := socketFor(in.Kind, in.Sockets); sock != "" {
+		env = append(env, "MANSUR_SOCKET="+sock)
+	}
+	if port := portFor(in.Kind, in.Ports); port != 0 {
+		env = append(env, fmt.Sprintf("MANSUR_PORT=%d", port))
+	}
+	return env
+}
+
+func envValue(env []string, k string) string {
+	for _, e := range env {
+		if key, v, ok := strings.Cut(e, "="); ok && key == k {
+			return v
 		}
 	}
-	args = append(args, s.Container, "sh", "-c", script+action)
-	cmd := exec.CommandContext(ctx, "docker", args...)
-	cmd.Env = env
+	return ""
+}
+
+// socketFor picks the server's client socket among the ones it listens on (MySQL also
+// listens for the X protocol, mysqlx.sock).
+func socketFor(kind string, socks []string) string {
+	for _, s := range socks {
+		b := filepath.Base(s)
+		switch kind {
+		case protocol.SourcePostgres:
+			if strings.HasPrefix(b, ".s.PGSQL.") {
+				return s
+			}
+		case protocol.SourceMySQL:
+			if !strings.Contains(b, "mysqlx") {
+				return s
+			}
+		case protocol.SourceRedis:
+			return s
+		}
+	}
+	return ""
+}
+
+func portFor(kind string, ports []int) int {
+	for _, p := range ports {
+		if kind == protocol.SourceMySQL && p == 33060 { // the X protocol
+			continue
+		}
+		return p
+	}
+	return 0
+}
+
+// redisConfigs: where distributions put the Redis config, when the unit does not say.
+var redisConfigs = []string{"/etc/redis/redis.conf", "/etc/redis.conf", "/etc/valkey/valkey.conf", "/etc/keydb/keydb.conf"}
+
+// instExec runs connect + action next to a running server.
+func instExec(ctx context.Context, in instance, s protocol.Source, action string, stdout io.Writer) error {
+	script := connect[in.Kind]
+	if script == "" {
+		return errors.New("неизвестный тип базы " + in.Kind)
+	}
+	var stdin string
+	if in.Kind == protocol.SourceRedis {
+		rc := docker.RedisArgs(in.Args)
+		// images take extra server flags from a variable (valkey: VALKEY_EXTRA_FLAGS,
+		// redis-stack: REDIS_ARGS): a --requirepass in any of them counts
+		for _, kv := range in.Env {
+			if rc.Pass != "" {
+				break
+			}
+			if _, v, ok := strings.Cut(kv, "="); ok && strings.Contains(v, "--requirepass") {
+				rc.Pass = docker.RedisArgs(strings.Fields(v)).Pass
+			}
+		}
+		if rc.Conf == "" && !in.container() {
+			for _, c := range redisConfigs {
+				if sys.Exists(c) {
+					rc.Conf = c
+					break
+				}
+			}
+		}
+		stdin = rc.Pass + "\n" + rc.Conf + "\n" + rc.Port + "\n" + rc.Socket + "\n"
+	}
+	uid, gid := 0, 0
+	if in.Kind == protocol.SourcePostgres {
+		uid, gid = in.UID, in.GID // peer authentication; Postgres never runs as root
+	}
+	args := []string{"-t", strconv.Itoa(in.PID), "-m", "-u", "-i", "-n", "-p", "-r", "-w"}
+	if !sameNS(in.PID, "user") {
+		args = append(args, "-U") // rootless Docker, Podman: uids are mapped
+		uid = insideID(sys.ReadFile(procPath(in.PID, "uid_map")), uid)
+		gid = insideID(sys.ReadFile(procPath(in.PID, "gid_map")), gid)
+	}
+	args = append(args, "-S", strconv.Itoa(uid), "-G", strconv.Itoa(gid), "--", "sh", "-c", script+action)
+	cmd := exec.CommandContext(ctx, "nsenter", args...)
+	cmd.Env = execEnv(in, s)
 	cmd.Stdin = strings.NewReader(stdin)
 	var errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = stdout, &errb
@@ -228,8 +384,32 @@ func dbExec(ctx context.Context, s protocol.Source, action string, stdout io.Wri
 	return nil
 }
 
+// insideID maps a host uid/gid to the one inside a user namespace ("inside outside count"
+// lines of /proc/<pid>/uid_map): -S/-G of nsenter -U are the namespace's own ids.
+func insideID(idMap string, id int) int {
+	for _, line := range strings.Split(idMap, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 {
+			continue
+		}
+		in, err1 := strconv.Atoi(f[0])
+		out, err2 := strconv.Atoi(f[1])
+		n, err3 := strconv.Atoi(f[2])
+		if err1 == nil && err2 == nil && err3 == nil && id >= out && id < out+n {
+			return in + id - out
+		}
+	}
+	return id
+}
+
+func sameNS(pid int, ns string) bool {
+	self, err1 := os.Readlink(filepath.Join(procRoot, "self", "ns", ns))
+	other, err2 := os.Readlink(procPath(pid, "ns", ns))
+	return err1 == nil && err2 == nil && self == other
+}
+
 func looksLikeAuth(msg string) bool {
-	for _, w := range []string{"Access denied", "password authentication failed", "fe_sendauth", "Authentication failed", "requires authentication", "NOAUTH", "WRONGPASS"} {
+	for _, w := range []string{"Access denied", "password authentication failed", "fe_sendauth", "Authentication failed", "requires authentication", "NOAUTH", "WRONGPASS", "Peer authentication failed"} {
 		if strings.Contains(msg, w) {
 			return true
 		}
@@ -239,29 +419,52 @@ func looksLikeAuth(msg string) bool {
 
 func authError(s protocol.Source, msg string) error {
 	return errors.Join(errAuth, errors.New(sys.Tail(msg, 300)+
-		". Если пароль задан не через переменные контейнера, укажите логин на сервере: sudo mansur db-login "+s.Container))
+		". Если пароль задан не в настройках, которые видит агент, укажите логин на сервере: sudo mansur db-login "+loginKey(s)))
 }
 
 // dataDir asks a dumped database where its files are and returns those host paths: the
 // dump holds the data, and a live database copied file by file is not consistent.
 // Marzban keeps MySQL in /var/lib/marzban/mysql, inside the folder backed up for the panel;
 // every compose project with ./pgdata sent its raw database along with the dump (2026-12-20).
-func dataDir(ctx context.Context, s protocol.Source) []string {
+func dataDir(ctx context.Context, in instance, s protocol.Source) []string {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var out bytes.Buffer
-	if err := dbExec(ctx, s, dataDirAction[s.Kind], &out); err != nil {
+	if err := instExec(ctx, in, s, dataDirAction[in.Kind], &out); err != nil {
 		return nil
 	}
 	dir := filepath.Clean(strings.TrimSpace(out.String()))
 	if !filepath.IsAbs(dir) || dir == "/" {
 		return nil
 	}
-	c, err := docker.Inspect(ctx, s.Container)
-	if err != nil {
-		return nil
+	return in.hostPathsOf(dir)
+}
+
+// serverVersion asks the server its version and picks the image a throwaway check server
+// of the same version comes from, for a server that runs outside Docker.
+func serverVersion(ctx context.Context, in instance, s protocol.Source) (version, image string) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	if err := instExec(ctx, in, s, versionAction[in.Kind], &out); err != nil {
+		return "", ""
 	}
-	return hostPaths(c.Mounts, dir)
+	v := firstField(lastLine(out.String()))
+	switch in.Kind {
+	case protocol.SourcePostgres:
+		return v, "postgres:" + major(v)
+	case protocol.SourceMySQL:
+		return v, mysqlImage(v)
+	case protocol.SourceMongo:
+		return v, "mongo:" + majorMinor(v)
+	case protocol.SourceRedis:
+		flavour, ver, _ := strings.Cut(lastLine(out.String()), " ")
+		if flavour == "valkey" {
+			return ver, "valkey/valkey:" + major(ver)
+		}
+		return ver, "redis:" + major(ver)
+	}
+	return v, ""
 }
 
 // hostPaths maps a path inside a container to where it lies on the host.
