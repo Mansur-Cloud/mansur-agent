@@ -40,6 +40,10 @@ type Check struct {
 	Run func(e *Env) []protocol.Finding
 }
 
+// f builds a finding. autofix is true only when the installed agent really closes the problem
+// itself (backups with restore checks, the security baseline from the bot, restarts of crashed
+// containers): check prints "Mansur закроет сам N", so a promise here must hold (TestAutoFixable).
+// Every id needs a page at DocsBase+id: deploy/landing/docs/<id>/ in mansur-server (TestDocIDs).
 func f(id, group, sev, title, detail string, autofix bool) protocol.Finding {
 	return protocol.Finding{ID: id, Group: group, Severity: sev, Title: title, Detail: detail, FixURL: DocsBase + id, AutoFixable: autofix}
 }
@@ -436,10 +440,10 @@ func checkDisk(e *Env) []protocol.Finding {
 		switch {
 		case d.UsedPct >= 95:
 			out = append(out, f("disk.full", "Надёжность", protocol.SevCrit, fmt.Sprintf("Диск %s заполнен на %.0f%%", m, d.UsedPct),
-				"Когда место кончится, база и приложение начнут падать.", true))
+				"Когда место кончится, база и приложение начнут падать.", false))
 		case d.UsedPct >= 85:
 			out = append(out, f("disk.high", "Надёжность", protocol.SevWarn, fmt.Sprintf("Диск %s заполнен на %.0f%%", m, d.UsedPct),
-				"Частая причина ночных падений.", true))
+				"Частая причина ночных падений.", false))
 		}
 	}
 	return out
@@ -466,11 +470,11 @@ func checkDockerLogs(e *Env) []protocol.Finding {
 	if big > 1<<30 {
 		_ = bigName
 		return []protocol.Finding{f("docker.logs_huge", "Надёжность", protocol.SevCrit, "Логи Docker занимают гигабайты",
-			fmt.Sprintf("Самый большой лог контейнера: %.1f ГБ. Без ротации он заполнит диск.", float64(big)/(1<<30)), true)}
+			fmt.Sprintf("Самый большой лог контейнера: %.1f ГБ. Без ротации он заполнит диск.", float64(big)/(1<<30)), false)}
 	}
 	if !rotated {
 		return []protocol.Finding{f("docker.logs_rotation", "Надёжность", protocol.SevWarn, "У логов Docker нет ротации",
-			"По умолчанию логи контейнеров растут бесконечно. Нужен log-opts max-size в /etc/docker/daemon.json.", true)}
+			"По умолчанию логи контейнеров растут бесконечно. Нужен log-opts max-size в /etc/docker/daemon.json.", false)}
 	}
 	return nil
 }
@@ -541,10 +545,10 @@ func checkSSL(e *Env) []protocol.Finding {
 		left := until.Sub(e.Now)
 		switch {
 		case left < 0:
-			out = append(out, f("ssl.expired", "Надёжность", protocol.SevCrit, "SSL-сертификат истёк: "+name, "Браузеры показывают ошибку вместо сайта.", true))
+			out = append(out, f("ssl.expired", "Надёжность", protocol.SevCrit, "SSL-сертификат истёк: "+name, "Браузеры показывают ошибку вместо сайта.", false))
 		case left < 14*24*time.Hour:
 			out = append(out, f("ssl.expiring", "Надёжность", protocol.SevWarn, fmt.Sprintf("SSL-сертификат %s истекает через %d дн.", name, int(left.Hours()/24)),
-				"Автопродление, похоже, не работает: обычно сертификат обновляется за 30 дней.", true))
+				"Автопродление, похоже, не работает: обычно сертификат обновляется за 30 дней.", false))
 		}
 	}
 	return out
@@ -560,7 +564,7 @@ func checkMemory(e *Env) []protocol.Finding {
 	}
 	if mi["SwapTotal"] == 0 && mi["MemTotal"] < 3*1024*1024 {
 		return []protocol.Finding{f("mem.no_swap", "Ресурсы", protocol.SevWarn, "Нет swap при маленьком объёме памяти",
-			fmt.Sprintf("RAM %d МБ и нет swap: при всплеске нагрузки ядро убьёт процесс (OOM).", mi["MemTotal"]/1024), true)}
+			fmt.Sprintf("RAM %d МБ и нет swap: при всплеске нагрузки ядро убьёт процесс (OOM).", mi["MemTotal"]/1024), false)}
 	}
 	return nil
 }
@@ -577,7 +581,7 @@ func checkOOM(e *Env) []protocol.Finding {
 		return nil
 	}
 	return []protocol.Finding{f("mem.oom", "Ресурсы", protocol.SevWarn, fmt.Sprintf("Ядро убивало процессы из-за нехватки памяти (%d раз за неделю)", n),
-		"Так «бот падает без объяснения». Нужен swap или больше RAM.", true)}
+		"Так «бот падает без объяснения». Нужен swap или больше RAM.", false)}
 }
 
 func checkReboot(e *Env) []protocol.Finding {
