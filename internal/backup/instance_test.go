@@ -149,11 +149,14 @@ func TestSocketAndPortFor(t *testing.T) {
 
 func TestBundles(t *testing.T) {
 	conmon := []string{"/usr/bin/conmon", "--api-version", "1", "-c", "bd61", "-b", "/var/lib/containers/storage/overlay-containers/bd61/userdata", "-n", "pdvk"}
-	if b := bundleArg(conmon); len(b) != 1 || b[0] != "/var/lib/containers/storage/overlay-containers/bd61/userdata" {
-		t.Errorf("conmon bundle %v", b)
+	if b := argValue(conmon, "-b", "--bundle"); b != "/var/lib/containers/storage/overlay-containers/bd61/userdata" {
+		t.Errorf("conmon bundle %q", b)
 	}
-	if b := bundleArg([]string{"runc", "create", "--bundle=/x"}); len(b) != 1 || b[0] != "/x" {
-		t.Errorf("runc bundle %v", b)
+	if n := argValue(conmon, "-n", "--name"); n != "pdvk" {
+		t.Errorf("conmon name %q", n)
+	}
+	if b := argValue([]string{"runc", "create", "--bundle=/x"}, "-b", "--bundle"); b != "/x" {
+		t.Errorf("runc bundle %q", b)
 	}
 	for dir, want := range map[string]string{
 		"/run/docker/containerd/daemon/io.containerd.runtime.v2.task/moby/0123abcd": "moby|0123abcd",
@@ -164,6 +167,16 @@ func TestBundles(t *testing.T) {
 		ns, id, _ := containerdBundle(dir)
 		if ns+"|"+id != want {
 			t.Errorf("%s: %s|%s, want %s", dir, ns, id, want)
+		}
+	}
+}
+
+func TestInsideID(t *testing.T) {
+	// rootless Podman: root inside is the user 1000, 1..65536 inside are 100000.. on the host
+	m := "         0       1000          1\n         1     100000      65536\n"
+	for host, want := range map[int]int{1000: 0, 100000: 1, 100998: 999, 5: 5} {
+		if got := insideID(m, host); got != want {
+			t.Errorf("%d: %d, want %d", host, got, want)
 		}
 	}
 }

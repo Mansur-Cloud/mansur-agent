@@ -360,6 +360,8 @@ func instExec(ctx context.Context, in instance, s protocol.Source, action string
 	args := []string{"-t", strconv.Itoa(in.PID), "-m", "-u", "-i", "-n", "-p", "-r", "-w"}
 	if !sameNS(in.PID, "user") {
 		args = append(args, "-U") // rootless Docker, Podman: uids are mapped
+		uid = insideID(sys.ReadFile(procPath(in.PID, "uid_map")), uid)
+		gid = insideID(sys.ReadFile(procPath(in.PID, "gid_map")), gid)
 	}
 	args = append(args, "-S", strconv.Itoa(uid), "-G", strconv.Itoa(gid), "--", "sh", "-c", script+action)
 	cmd := exec.CommandContext(ctx, "nsenter", args...)
@@ -380,6 +382,24 @@ func instExec(ctx context.Context, in instance, s protocol.Source, action string
 		return err
 	}
 	return nil
+}
+
+// insideID maps a host uid/gid to the one inside a user namespace ("inside outside count"
+// lines of /proc/<pid>/uid_map): -S/-G of nsenter -U are the namespace's own ids.
+func insideID(idMap string, id int) int {
+	for _, line := range strings.Split(idMap, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 {
+			continue
+		}
+		in, err1 := strconv.Atoi(f[0])
+		out, err2 := strconv.Atoi(f[1])
+		n, err3 := strconv.Atoi(f[2])
+		if err1 == nil && err2 == nil && err3 == nil && id >= out && id < out+n {
+			return in + id - out
+		}
+	}
+	return id
 }
 
 func sameNS(pid int, ns string) bool {
