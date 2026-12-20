@@ -175,8 +175,10 @@ type Source struct {
 	Container string `json:"container,omitempty"` // for databases running in docker
 	// Port of a database installed on the host itself (apt/yum + systemd, no Docker).
 	// Container is empty for those; the agent dumps them as the database's system user.
-	Port int    `json:"port,omitempty"`
-	Path string `json:"path,omitempty"` // for path / sqlite / volume mountpoint
+	Port int `json:"port,omitempty"`
+	// Path: for path / sqlite / volume mountpoint; for a database on the host that listens
+	// on a unix socket only (no Port), that socket.
+	Path string `json:"path,omitempty"`
 	// File: Path is a single file (a bind-mounted config), not a directory. For wording only.
 	File     bool   `json:"file,omitempty"`
 	Database string `json:"database,omitempty"`
@@ -194,6 +196,9 @@ func (s Source) Key() string {
 	default:
 		if s.Container == "" && s.Port != 0 {
 			return fmt.Sprintf("%s:host:%d/%s", s.Kind, s.Port, s.Database)
+		}
+		if s.Container == "" && s.Path != "" {
+			return fmt.Sprintf("%s:host:%s/%s", s.Kind, s.Path, s.Database)
 		}
 		return s.Kind + ":" + s.Container + "/" + s.Database
 	}
