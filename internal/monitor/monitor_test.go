@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -64,7 +65,9 @@ func TestGoneContainerAndCertResolved(t *testing.T) {
 	m.states["container:web"] = protocol.StateOK
 	m.states["ssl:old.example"] = protocol.StateWarn
 
-	note := func(_, name string) string { return "контейнера " + name + " больше нет на сервере" }
+	note := func(_, name string) string {
+		return "контейнера " + name + " больше нет на сервере"
+	}
 	m.resolveGone("container:", map[string]bool{"container:web": true}, note)
 	if len(got) != 1 || got[0].Check != "container:crash" || got[0].State != protocol.StateOK ||
 		got[0].Message != "контейнера crash больше нет на сервере" {
@@ -87,6 +90,18 @@ func TestFreeGB(t *testing.T) {
 	for b, want := range map[uint64]string{340 << 20: "340 МБ", 6979321856: "6,5 ГБ", 1 << 30: "1,0 ГБ"} {
 		if got := freeGB(b); got != want {
 			t.Errorf("freeGB(%d) = %q, want %q", b, got, want)
+		}
+	}
+}
+
+func TestShortErrWithoutGoPrefix(t *testing.T) {
+	for in, want := range map[string]string{
+		`Get "https://shop.ru": EOF`:                                                          "EOF",
+		`Get "https://shop.ru": dial tcp: lookup shop.ru: no such host`:                       "домен не найден",
+		`Get "https://shop.ru": tls: failed to verify certificate: x509: certificate expired`: "ошибка SSL-сертификата",
+	} {
+		if got := shortErr(errors.New(in)); got != want {
+			t.Errorf("%s: %q, want %q", in, got, want)
 		}
 	}
 }
