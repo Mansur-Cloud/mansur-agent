@@ -245,6 +245,17 @@ func verifySQLDump(ctx context.Context, s protocol.Source, file string) (int, in
 	return tables, rows, nil
 }
 
+// isRDB: Redis and KeyDB start the file with "REDIS", Valkey 9 with "VALKEY" (RDB 80+).
+// Only "REDIS" was accepted, and every Valkey 9 backup failed its restore test (remnawave,
+// 2026-12-20).
+func isRDB(file string) bool {
+	b, err := readHead(file, 6)
+	if err != nil {
+		return false
+	}
+	return strings.HasPrefix(string(b), "REDIS") || string(b) == "VALKEY"
+}
+
 // verifyDump checks one database dump and adds its counts to res. Files and volumes are
 // not dumps and pass through.
 func verifyDump(ctx context.Context, s protocol.Source, file string, res *protocol.RestoreTestResult) error {
@@ -258,7 +269,7 @@ func verifyDump(ctx context.Context, s protocol.Source, file string, res *protoc
 		res.TablesChecked += tables
 		res.RowsChecked += rows
 	case protocol.SourceRedis:
-		if b, err := readHead(file, 5); err != nil || string(b) != "REDIS" {
+		if !isRDB(file) {
 			return errors.New("файл RDB повреждён или отсутствует")
 		}
 		res.Databases++
