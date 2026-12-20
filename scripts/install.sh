@@ -2,6 +2,7 @@
 # Mansur installer. Short on purpose: read it before running it.
 #
 #   curl -fsSL https://get.<domain>/install | sh -s -- check            # free server check, installs nothing
+#   ... | sh -s -- check --json | --no | --yes | --share                  # flags of `mansur check`
 #   curl -fsSL https://get.<domain>/install | sudo sh -s -- --token T   # install the agent
 #   ... --token T --observe                                              # agent only watches, changes nothing
 #
@@ -20,12 +21,13 @@ MANSUR_VERSION="${MANSUR_VERSION:-latest}"
 MANSUR_REPO="${MANSUR_REPO:-Mansur-Cloud/mansur-agent}"
 RESTIC_VERSION="0.18.1"
 
-say() { printf '\033[1m%s\033[0m\n' "$*"; }
+say() { printf '\033[1m%s\033[0m\n' "$*" >&2; } # stderr: stdout of check --json stays JSON
 die() { printf '\033[31m%s\033[0m\n' "$*" >&2; exit 1; }
 
 TOKEN=""
 MODE="full"
 ACTION="install"
+CHECK_ARGS="" # known flags of `mansur check`, passed through: check --json, check --no
 while [ $# -gt 0 ]; do
   case "$1" in
     check) ACTION="check" ;;
@@ -33,6 +35,9 @@ while [ $# -gt 0 ]; do
     --token=*) TOKEN="${1#--token=}" ;;
     --observe) MODE="observe" ;;
     --version) [ $# -ge 2 ] || die "После --version нужен номер версии."; MANSUR_VERSION="$2"; shift ;;
+    --json|--no|--yes|--share)
+      [ "$ACTION" = "check" ] || die "Параметр $1 работает только после check: sh -s -- check $1"
+      CHECK_ARGS="$CHECK_ARGS $1" ;;
     *) die "Неизвестный параметр: $1" ;;
   esac
   shift
@@ -110,10 +115,12 @@ if [ "$ACTION" = "check" ]; then
   # link it prints; nothing is sent without consent (check.AnonID).
   # curl | sh takes stdin, so questions go to the terminal; without one (CI, ssh without -t)
   # we do not ask and send nothing.
+  # shellcheck disable=SC2086 # CHECK_ARGS holds only the fixed flags matched above
   if (: </dev/tty) 2>/dev/null; then
-    "$TMP/mansur" check </dev/tty || true
+    "$TMP/mansur" check $CHECK_ARGS </dev/tty || true
   else
-    "$TMP/mansur" check --no </dev/null || true
+    case " $CHECK_ARGS " in *" --yes "*|*" --share "*) ;; *) CHECK_ARGS="$CHECK_ARGS --no" ;; esac
+    "$TMP/mansur" check $CHECK_ARGS </dev/null || true
   fi
   exit 0
 fi
