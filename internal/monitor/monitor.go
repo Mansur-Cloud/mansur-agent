@@ -374,6 +374,14 @@ func shortErr(err error) string {
 		return "таймаут"
 	case strings.Contains(s, "connection refused"):
 		return "соединение отклонено"
+	case strings.Contains(s, "no such host"):
+		return "домен не найден"
+	case strings.Contains(s, "certificate"):
+		return "ошибка SSL-сертификата"
+	}
+	// Get "https://shop.ru": EOF -> EOF: the address is in the message already
+	if i := strings.Index(s, "\": "); i > 0 && (strings.HasPrefix(s, "Get \"") || strings.HasPrefix(s, "Head \"")) {
+		s = s[i+3:]
 	}
 	return sys.Tail(s, 120)
 }
