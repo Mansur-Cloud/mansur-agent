@@ -85,7 +85,7 @@ func RestoreTest(ctx context.Context, cfg protocol.BackupConfig, lastBackupBytes
 	var problems []string
 	for _, s := range cfg.Sources {
 		if err := verifyDump(ctx, s, filepath.Join(dumpDir, DumpFileName(s)), &res); err != nil {
-			problems = append(problems, fmt.Sprintf("%s: %v", s.Key(), err))
+			problems = append(problems, fmt.Sprintf("%s: %v", sourceLabel(s), err))
 		}
 	}
 	if len(problems) > 0 {
