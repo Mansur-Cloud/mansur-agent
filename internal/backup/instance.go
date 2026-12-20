@@ -30,10 +30,10 @@ type instance struct {
 	PID      int
 	Kind     string
 	UID, GID int
-	// Runtime: "host" (the agent's own mount namespace), "docker", "podman", "containerd",
+	// Runtime: "host" (the agent's own PID namespace), "docker", "podman", "containerd",
 	// "lxc" or "container" (some other isolation).
 	Runtime string
-	ID      string // container id, from the cgroup
+	ID      string // container id: from the cgroup, else the runtime's bundle or monitor
 	Name    string // the container's name for people; empty on the host
 	Image   string
 	Env     []string // the environment the server was started with, as far as it is known
@@ -217,8 +217,19 @@ func describe(ctx context.Context, p proc, procs map[int]proc, dockerByID *map[s
 	// OCI runtimes (runc under Docker, containerd, Podman) keep the container's spec in a
 	// bundle dir that is the working dir of its shim: env, args and mounts, for all of them.
 	bundleName := ""
-	if spec, bundle, ok := ociSpecOf(p.pid, procs); ok {
+	if spec, bundle, monitor, ok := ociSpecOf(p.pid, procs); ok {
 		in.Env, in.Args = spec.Process.Env, spec.Process.Args
+		// conmon is given the container's id and name: Podman's, rootless ones too (root's
+		// `podman inspect` does not see those), whatever the cgroup looks like
+		if len(monitor) > 0 && filepath.Base(monitor[0]) == "conmon" {
+			if in.Runtime == "container" {
+				in.Runtime = "podman"
+			}
+			if id := argValue(monitor, "-c", "--cid"); in.ID == "" {
+				in.ID = id
+			}
+			bundleName = argValue(monitor, "-n", "--name")
+		}
 		if ns, id, ok := containerdBundle(bundle); ok {
 			if in.ID == "" {
 				in.ID = id
@@ -337,10 +348,15 @@ type ociSpec struct {
 // ociSpecOf finds the OCI bundle of the container a process runs in: the nearest ancestor
 // whose working dir holds config.json (containerd-shim for Docker and containerd, conmon
 // for Podman).
-func ociSpecOf(pid int, procs map[int]proc) (spec ociSpec, bundle string, ok bool) {
+// ociSpecOf finds the container's spec through its monitor process (containerd's shim,
+// Podman's conmon), which it returns too.
+func ociSpecOf(pid int, procs map[int]proc) (spec ociSpec, bundle string, monitor []string, ok bool) {
 	cur := procs[pid].ppid
 	for i := 0; i < 8 && cur > 1; i++ {
-		dirs := bundleArg(procs[cur].argv) // conmon (Podman) names it: -b <dir>
+		var dirs []string
+		if b := argValue(procs[cur].argv, "-b", "--bundle"); b != "" {
+			dirs = append(dirs, b) // conmon (Podman) is given it
+		}
 		if dir, err := os.Readlink(procPath(cur, "cwd")); err == nil {
 			dirs = append(dirs, dir) // containerd's shim works in it
 		}
@@ -348,26 +364,28 @@ func ociSpecOf(pid int, procs map[int]proc) (spec ociSpec, bundle string, ok boo
 			if b, err := os.ReadFile(filepath.Join(dir, "config.json")); err == nil {
 				var s ociSpec
 				if json.Unmarshal(b, &s) == nil && len(s.Process.Args) > 0 {
-					return s, dir, true
+					return s, dir, procs[cur].argv, true
 				}
 			}
 		}
 		cur = procs[cur].ppid
 	}
-	return ociSpec{}, "", false
+	return ociSpec{}, "", nil, false
 }
 
-// bundleArg: the bundle dir a runtime's monitor was given (conmon -b, runc --bundle).
-func bundleArg(argv []string) []string {
+// argValue: the value of a flag given as "-b dir", "--bundle dir" or "--bundle=dir".
+func argValue(argv []string, flags ...string) string {
 	for i, a := range argv {
-		switch {
-		case (a == "-b" || a == "--bundle") && i+1 < len(argv):
-			return []string{argv[i+1]}
-		case strings.HasPrefix(a, "--bundle="):
-			return []string{strings.TrimPrefix(a, "--bundle=")}
+		for _, f := range flags {
+			switch {
+			case a == f && i+1 < len(argv):
+				return argv[i+1]
+			case strings.HasPrefix(f, "--") && strings.HasPrefix(a, f+"="):
+				return strings.TrimPrefix(a, f+"=")
+			}
 		}
 	}
-	return nil
+	return ""
 }
 
 // containerdBundle: containerd keeps a container's bundle in .../io.containerd.runtime.v2.task/
