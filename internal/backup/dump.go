@@ -3,6 +3,7 @@ package backup
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -26,18 +27,31 @@ var dumpScripts = map[string]string{
 	protocol.SourceMongo: `if [ -n "$MONGO_INITDB_ROOT_USERNAME" ]; then ` +
 		`exec mongodump --archive --gzip -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin; ` +
 		`else exec mongodump --archive --gzip; fi`,
-	// SAVE is synchronous: the RDB file is consistent when it returns
-	// stdin carries two lines from Dump: the --requirepass value and the .conf path found by
-	// docker inspect (never on a command line, so not visible in ps). Then REDIS_PASSWORD
-	// (bitnami, many compose files), then requirepass from the .conf. redis-cli exits 0 on
-	// error replies, so PING is checked explicitly; a wrong path gave "cat: Is a directory".
-	protocol.SourceRedis: `IFS= read -r P || true; IFS= read -r C || true; P="${P:-${REDIS_PASSWORD:-}}"; ` +
-		`if [ -z "$P" ] && [ -n "$C" ] && [ -r "$C" ]; then P=$(sed -n 's/^[[:space:]]*requirepass[[:space:]][[:space:]]*//p' "$C" | tail -1 | tr -d '"'); fi; ` +
+	// SAVE is synchronous: the RDB file is consistent when it returns.
+	// stdin carries four lines from Dump, found by docker inspect (never on a command line, so
+	// not visible in ps): --requirepass, the .conf path, --port and --unixsocket. Then
+	// REDIS_PASSWORD (bitnami, many compose files), then requirepass/port/unixsocket from the
+	// .conf. With TCP off and no socket named (remnawave runs valkey with "--port 0
+	// --unixsocket ..."), sockets in the usual places are tried. redis-cli exits 0 on error
+	// replies, so PING is checked explicitly; a wrong path gave "cat: Is a directory".
+	protocol.SourceRedis: `IFS= read -r P || true; IFS= read -r C || true; IFS= read -r PT || true; IFS= read -r S || true; ` +
+		`P="${P:-${REDIS_PASSWORD:-}}"; ` +
+		`cf() { sed -n "s/^[[:space:]]*$1[[:space:]][[:space:]]*//p" "$C" | tail -1 | tr -d '"\r'; }; ` +
+		`if [ -n "$C" ] && [ -r "$C" ]; then [ -n "$P" ] || P=$(cf requirepass); [ -n "$PT" ] || PT=$(cf port); [ -n "$S" ] || S=$(cf unixsocket); fi; ` +
 		`if [ -n "$P" ]; then export REDISCLI_AUTH="$P"; fi; ` +
-		`o=$(redis-cli --no-auth-warning PING 2>&1); ` +
-		`if [ "$o" != PONG ]; then echo "Redis не отвечает на PING (нужен пароль?): $o" >&2; exit 1; fi; ` +
-		`redis-cli --no-auth-warning SAVE >/dev/null; ` +
-		`d=$(redis-cli --no-auth-warning CONFIG GET dir 2>/dev/null | sed -n 2p); f=$(redis-cli --no-auth-warning CONFIG GET dbfilename 2>/dev/null | sed -n 2p); ` +
+		`if command -v redis-cli >/dev/null; then R=redis-cli; elif command -v valkey-cli >/dev/null; then R=valkey-cli; else R=keydb-cli; fi; ` +
+		`[ "$PT" != 0 ] || PT=; ` +
+		`r() { if [ -n "$S" ]; then $R --no-auth-warning -s "$S" "$@"; else $R --no-auth-warning ${PT:+-p "$PT"} "$@"; fi; }; ` +
+		`o=$(r PING 2>&1); ` +
+		`if [ "$o" != PONG ] && [ -z "$S" ]; then for s in /var/run/*/*.sock /run/*/*.sock /var/run/*.sock /run/*.sock /tmp/*.sock /data/*.sock; do ` +
+		`[ -S "$s" ] || continue; S=$s; o2=$(r PING 2>&1); if [ "$o2" = PONG ]; then o=PONG; break; fi; ` +
+		`case "$o2" in *NOAUTH*|*WRONGPASS*|*uthentication*) o=$o2; break;; esac; S=; done; fi; ` +
+		`if [ "$o" != PONG ]; then W="${S:-127.0.0.1:${PT:-6379}}"; case "$o" in ` +
+		`*NOAUTH*|*WRONGPASS*|*uthentication*|*"invalid password"*) if [ -n "$P" ]; then echo "Redis ($W) не принял пароль: $o" >&2; ` +
+		`else echo "Redis ($W) требует пароль, а мы его не нашли: ни --requirepass, ни REDIS_PASSWORD, ни requirepass в конфиге" >&2; fi;; ` +
+		`*) echo "Redis не отвечает на PING ($W): $o" >&2;; esac; exit 1; fi; ` +
+		`r SAVE >/dev/null; ` +
+		`d=$(r CONFIG GET dir 2>/dev/null | sed -n 2p); f=$(r CONFIG GET dbfilename 2>/dev/null | sed -n 2p); ` +
 		`[ -n "$d" ] || d=/data; [ -n "$f" ] || f=dump.rdb; ` +
 		`if [ ! -f "$d/$f" ]; then echo "Не нашли файл дампа Redis: $d/$f" >&2; exit 1; fi; ` +
 		`cat "$d/$f"`,
@@ -107,8 +121,8 @@ func Dump(ctx context.Context, s protocol.Source, dir string) (err error) {
 	if s.Kind == protocol.SourceRedis {
 		args = append(args, "-i")
 		if c, err := docker.Inspect(ctx, s.Container); err == nil {
-			pass, conf := docker.RedisAuth(c.Args)
-			stdin = pass + "\n" + conf + "\n"
+			rc := docker.RedisArgs(c.Args)
+			stdin = rc.Pass + "\n" + rc.Conf + "\n" + rc.Port + "\n" + rc.Socket + "\n"
 		}
 	}
 	args = append(args, s.Container, "sh", "-c", script)
@@ -117,10 +131,40 @@ func Dump(ctx context.Context, s protocol.Source, dir string) (err error) {
 	var errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = f, &errb
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%w: %s", err, sys.Tail(strings.TrimSpace(errb.String()), 400))
+		// the script's own message is the useful part; "exit status 1" only adds noise to the alert
+		if msg := strings.TrimSpace(errb.String()); msg != "" {
+			return errors.New(sys.Tail(msg, 400))
+		}
+		return err
 	}
 	if st, err := f.Stat(); err == nil && st.Size() == 0 {
 		return fmt.Errorf("пустой дамп")
 	}
 	return nil
+}
+
+var kindNames = map[string]string{
+	protocol.SourcePostgres: "PostgreSQL",
+	protocol.SourceMySQL:    "MySQL",
+	protocol.SourceMongo:    "MongoDB",
+	protocol.SourceRedis:    "Redis",
+}
+
+// sourceLabel names a database for the owner in an alert: "Redis в контейнере remnawave-redis"
+// instead of the key "redis:remnawave-redis/".
+func sourceLabel(s protocol.Source) string {
+	name := kindNames[s.Kind]
+	if name == "" {
+		return s.Key()
+	}
+	switch {
+	case s.Container != "":
+		name += " в контейнере " + s.Container
+	case s.Port != 0:
+		name += fmt.Sprintf(" на порту %d", s.Port)
+	}
+	if s.Database != "" {
+		name += ", база " + s.Database
+	}
+	return name
 }

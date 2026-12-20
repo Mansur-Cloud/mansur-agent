@@ -239,10 +239,10 @@ func run(ctx context.Context, cfg protocol.BackupConfig, trigger string, verify 
 			}
 		default:
 			if err := Dump(ctx, s, staging); err != nil {
-				dumpErrs = append(dumpErrs, fmt.Sprintf("%s: %v", s.Key(), err))
+				dumpErrs = append(dumpErrs, fmt.Sprintf("%s: %v", sourceLabel(s), err))
 			} else if verify {
 				if err := verifyDump(ctx, s, filepath.Join(staging, DumpFileName(s)), &rt); err != nil {
-					rtProblems = append(rtProblems, fmt.Sprintf("%s: %v", s.Key(), err))
+					rtProblems = append(rtProblems, fmt.Sprintf("%s: %v", sourceLabel(s), err))
 				}
 			}
 		}
