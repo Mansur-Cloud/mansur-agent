@@ -1,23 +1,12 @@
 package docker
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
-func TestParseTop(t *testing.T) {
-	// real `docker top -o pid,comm,args` output: supabase/postgres (Nix wrapper), valkey, a shell
-	out := "PID                 COMMAND             COMMAND\n" +
-		"11080               .postgres-wrapp     /usr/bin/postgres -D /etc/postgresql\n" +
-		"11278               .postgres-wrapp     postgres: main: checkpointer\n" +
-		"12001               valkey-server       valkey-server *:6379\n" +
-		"12002               sh                  /bin/sh -c sleep infinity\n"
-	got := parseTop(out)
-	want := []string{".postgres-wrapp", "postgres", "valkey-server", "sh"}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("parseTop = %v, want %v", got, want)
-	}
-	if n := progName(".postgres-wrapped"); n != "postgres" {
-		t.Fatal(n)
+func TestProgName(t *testing.T) {
+	// supabase/postgres (Nix wrapper), a retitled backend, a full path
+	for _, arg := range []string{".postgres-wrapped", "postgres:", "/usr/bin/postgres"} {
+		if n := ProgName(arg); n != "postgres" {
+			t.Fatalf("ProgName(%q) = %q", arg, n)
+		}
 	}
 }
