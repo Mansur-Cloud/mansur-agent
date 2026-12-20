@@ -4,10 +4,12 @@
 //	mansur connect --token T      enroll this server (called by install.sh)
 //	mansur agent                  the service (mansur-agent.service)
 //	mansur backup key             print the backup encryption key (save it somewhere safe)
+//	mansur db-login CONTAINER     give the login of a database whose password is not in its container
 //	mansur uninstall              remove the agent; backups in S3 stay yours
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -65,6 +67,8 @@ func main() {
 		err = runAgent(ctx)
 	case "backup":
 		err = runBackupCmd(os.Args[2:])
+	case "db-login":
+		err = runDBLogin(ctx, os.Args[2:])
 	case "uninstall":
 		err = runUninstall(ctx)
 	case "version", "--version", "-v":
@@ -85,6 +89,7 @@ func usage() {
   mansur agent                                   запустить агента (systemd)
   mansur backup key                              показать ключ шифрования бэкапов
   mansur backup restic <команда restic>          restic с ключами агента (восстановление вручную)
+  mansur db-login <контейнер> [--remove]         логин базы, если пароля нет в переменных контейнера
   mansur uninstall                               удалить агента (бэкапы в хранилище останутся)
   mansur version`)
 	os.Exit(2)
@@ -286,4 +291,56 @@ func reportUninstall(ctx context.Context, c *client.Client, out io.Writer) {
 		fmt.Fprintf(out, "Не удалось сообщить Mansur Cloud об удалении (%v).\n"+
 			"Отключите сервер в боте: /status → «Отключить сервер», иначе придёт тревога «сервер недоступен».\n", err)
 	}
+}
+
+// runDBLogin stores the login of a database in a container for the agent to use when the
+// password is not in the container's environment. It stays on this server (ADR-019).
+func runDBLogin(ctx context.Context, args []string) error {
+	if len(args) == 0 || len(args) > 2 || (len(args) == 2 && args[1] != "--remove") {
+		return errors.New("использование: sudo mansur db-login <контейнер> [--remove]")
+	}
+	if os.Geteuid() != 0 {
+		return errors.New("нужен root: sudo mansur db-login " + args[0])
+	}
+	name := args[0]
+	if len(args) == 2 {
+		if err := state.SaveDBLogin(name, "", ""); err != nil {
+			return err
+		}
+		fmt.Printf("Логин для %s удалён, агент снова ищет его в переменных контейнера.\n", name)
+		return nil
+	}
+	if _, err := docker.Inspect(ctx, name); err != nil {
+		return err
+	}
+	in := bufio.NewReader(os.Stdin)
+	fmt.Print("Пользователь базы (для Redis без ACL нажмите Enter): ")
+	user, _ := in.ReadString('\n')
+	user = strings.TrimSpace(user)
+	fmt.Print("Пароль: ")
+	var pass string
+	if isTTY(os.Stdin) {
+		b, err := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Println()
+		if err != nil {
+			return err
+		}
+		pass = string(b)
+	} else {
+		pass, _ = in.ReadString('\n')
+		pass = strings.TrimRight(pass, "\r\n")
+	}
+	if user == "" && pass == "" {
+		return errors.New("ничего не ввели, логин не сохранён")
+	}
+	if err := state.SaveDBLogin(name, user, pass); err != nil {
+		return err
+	}
+	fmt.Printf("Сохранено в %s/db/%s (только для root, никуда не отправляется). Проверяю…\n", state.EtcDir, name)
+	kinds, err := backup.CheckLogin(ctx, name)
+	if err != nil {
+		return fmt.Errorf("с этим логином не вышло, он остался сохранён — исправьте и запустите снова: %w", err)
+	}
+	fmt.Printf("Подключились (%s). Следующий бэкап возьмёт этот логин.\n", strings.Join(kinds, ", "))
+	return nil
 }

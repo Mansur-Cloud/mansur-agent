@@ -16,3 +16,7 @@ services:
     image: redis:7-alpine
   redis-stack:
     image: redis/redis-stack-server:latest
+  redis-acl:
+    # the default user is off: only the login the owner gives with db-login works
+    command: redis-server --user default off --user backup on '>bkp' '~*' '&*' '+@all'
+    image: redis:7

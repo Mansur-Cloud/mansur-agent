@@ -2,6 +2,7 @@
 //
 //	/etc/mansur/agent.yaml     identity (server id, agent key, pinned command key) + local overrides
 //	/etc/mansur/restic.key     backup encryption key: generated here, never leaves the server
+//	/etc/mansur/db/<container> a database login the owner gave (mansur db-login), never leaves the server
 //	/var/lib/mansur/config.json last config received from the control plane (works offline)
 package state
 
@@ -130,4 +131,49 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// dbLoginPath: a docker container name is [a-zA-Z0-9][a-zA-Z0-9_.-]*, safe as a file name.
+func dbLoginPath(container string) (string, error) {
+	if container == "" || strings.ContainsAny(container, "/\\") || strings.HasPrefix(container, ".") {
+		return "", errors.New("неверное имя контейнера")
+	}
+	return filepath.Join(EtcDir, "db", container), nil
+}
+
+// DBLogin is the login the owner gave for a database container with `mansur db-login`,
+// for databases whose password is not in the container's environment. Like the backup
+// key, it stays on this server: the agent passes it into the container and nowhere else.
+func DBLogin(container string) (user, pass string, ok bool) {
+	p, err := dbLoginPath(container)
+	if err != nil {
+		return "", "", false
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return "", "", false
+	}
+	user, pass, _ = strings.Cut(strings.TrimRight(string(b), "\n"), "\n")
+	return user, pass, true
+}
+
+// SaveDBLogin stores it (0600 in a 0700 dir); an empty user and password removes it.
+func SaveDBLogin(container, user, pass string) error {
+	p, err := dbLoginPath(container)
+	if err != nil {
+		return err
+	}
+	if user == "" && pass == "" {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	if strings.ContainsAny(user, "\n") || strings.ContainsAny(pass, "\n") {
+		return errors.New("логин и пароль не могут содержать перевод строки")
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	return writeAtomic(p, []byte(user+"\n"+pass+"\n"), 0o600)
 }
