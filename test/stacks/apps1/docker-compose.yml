@@ -1,0 +1,32 @@
+services:
+  n8n-db:
+    image: postgres:16
+    environment: {POSTGRES_USER: n8nadmin, POSTGRES_PASSWORD: x, POSTGRES_DB: n8n}
+  n8n:
+    image: n8nio/n8n:latest
+    environment: {DB_TYPE: postgresdb, DB_POSTGRESDB_HOST: n8n-db, DB_POSTGRESDB_DATABASE: n8n, DB_POSTGRESDB_USER: n8nadmin, DB_POSTGRESDB_PASSWORD: x}
+    volumes: ["n8n_data:/home/node/.n8n"]
+    depends_on: [n8n-db]
+  gitea-db:
+    image: postgres:14
+    environment: {POSTGRES_USER: gitea, POSTGRES_PASSWORD: gitea, POSTGRES_DB: gitea}
+  gitea:
+    image: gitea/gitea:1
+    environment: {GITEA__database__DB_TYPE: postgres, GITEA__database__HOST: "gitea-db:5432", GITEA__database__NAME: gitea, GITEA__database__USER: gitea, GITEA__database__PASSWD: gitea, GITEA__security__INSTALL_LOCK: "true"}
+    volumes: ["./gitea:/data"]
+    depends_on: [gitea-db]
+  ghost-db:
+    image: mysql:8.0
+    environment: {MYSQL_ROOT_PASSWORD: example}
+  ghost:
+    image: ghost:5-alpine
+    environment: {database__client: mysql, database__connection__host: ghost-db, database__connection__user: root, database__connection__password: example, database__connection__database: ghost, url: "http://localhost:2368"}
+    volumes: ["ghost:/var/lib/ghost/content"]
+    depends_on: [ghost-db]
+  vaultwarden:
+    image: vaultwarden/server:latest
+    volumes: ["./vw-data:/data"]
+  uptime-kuma:
+    image: louislam/uptime-kuma:1
+    volumes: ["uptime-kuma:/app/data"]
+volumes: {n8n_data: {}, ghost: {}, uptime-kuma: {}}

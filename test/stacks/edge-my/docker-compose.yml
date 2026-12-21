@@ -1,0 +1,21 @@
+services:
+  my-random-root:
+    image: mysql:8.4
+    environment: {MYSQL_RANDOM_ROOT_PASSWORD: "yes", MYSQL_USER: ghost, MYSQL_PASSWORD: gpass, MYSQL_DATABASE: ghostdb}
+  my-rootfile:
+    image: mysql:8.0
+    environment: {MYSQL_ROOT_PASSWORD_FILE: /run/secrets/pw, MYSQL_DATABASE: app}
+    volumes: ["./pw.txt:/run/secrets/pw:ro"]
+  maria-random:
+    image: mariadb:11
+    environment: {MARIADB_RANDOM_ROOT_PASSWORD: "1", MARIADB_USER: wp, MARIADB_PASSWORD: wppass, MARIADB_DATABASE: wordpress}
+  maria-nc:
+    image: mariadb:10.11
+    command: --transaction-isolation=READ-COMMITTED --log-bin=binlog --binlog-format=ROW
+    environment: {MYSQL_ROOT_PASSWORD: rootpw, MYSQL_DATABASE: nextcloud, MYSQL_USER: nextcloud, MYSQL_PASSWORD: ncpw}
+  bitnami-maria:
+    image: bitnamilegacy/mariadb:11.4
+    environment: {MARIADB_ROOT_PASSWORD: bitroot, MARIADB_DATABASE: bitdb}
+  percona:
+    image: percona/percona-server:8.0
+    environment: {MYSQL_ROOT_PASSWORD: perc}
