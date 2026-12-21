@@ -304,8 +304,9 @@ func hasOpt(opts []string, o string) bool {
 	return false
 }
 
+// procOwner: 65534 (nobody) when the process is already gone, never root by default.
 func procOwner(pid int) (int, int) {
-	var uid, gid int
+	uid, gid := 65534, 65534
 	for _, line := range strings.Split(sys.ReadFile(procPath(pid, "status")), "\n") {
 		f := strings.Fields(line)
 		if len(f) < 2 {
@@ -313,9 +314,13 @@ func procOwner(pid int) (int, int) {
 		}
 		switch f[0] {
 		case "Uid:":
-			uid, _ = strconv.Atoi(f[1])
+			if n, err := strconv.Atoi(f[1]); err == nil {
+				uid = n
+			}
 		case "Gid:":
-			gid, _ = strconv.Atoi(f[1])
+			if n, err := strconv.Atoi(f[1]); err == nil {
+				gid = n
+			}
 		}
 	}
 	return uid, gid

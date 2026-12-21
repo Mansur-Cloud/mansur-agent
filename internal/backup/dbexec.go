@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -58,6 +59,8 @@ var mysqlAppLogin = struct{ user, pass, db []string }{
 
 // sh fragments shared by the scripts below.
 const (
+	// the image's own library path, for its own tools (execEnv)
+	shEnv = `if [ -n "${MANSUR_LD_LIBRARY_PATH:-}" ]; then export LD_LIBRARY_PATH="$MANSUR_LD_LIBRARY_PATH"; fi; `
 	// first VAR...: the first non-empty of the variables, or of their NAME_FILE files
 	shFirst = `first() { for v in "$@"; do eval "x=\${$v:-}"; if [ -z "$x" ]; then eval "f=\${${v}_FILE:-}"; ` +
 		`if [ -n "$f" ] && [ -r "$f" ]; then x=$(cat "$f"); fi; fi; if [ -n "$x" ]; then printf '%s' "$x"; return; fi; done; }; `
@@ -239,27 +242,52 @@ func loginNames() []string {
 	return append(names, "POSTGRES_DB", "POSTGRESQL_DATABASE")
 }
 
-// execEnv is the environment of a script: the server's own (its PATH finds its tools,
-// its variables carry the conventional logins), our login and where the server listens.
+const defaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+// serverVar: the variables a script takes from the server's own environment, the logins and
+// where Postgres keeps its data. Nothing else: the environment belongs to whoever started
+// the process, and nsenter runs with it as root before it enters anything.
+func serverVar(name string) bool {
+	if strings.HasPrefix(name, "MANSUR_") {
+		return false // ours, set below
+	}
+	base := strings.TrimSuffix(name, "_FILE")
+	// any *PASS*: the Redis script looks for a compose file's own naming (REDIS_PASS, ...)
+	return base == "PGDATA" || strings.Contains(base, "PASS") || slices.Contains(loginNames(), base)
+}
+
+// execEnv is the environment of a script: the logins from the server's own (serverVar), our
+// login and where the server listens. A container's PATH finds its tools; on the host the
+// tools come from the system's PATH, never from the process.
 func execEnv(in instance, s protocol.Source) []string {
-	env := append([]string{}, in.Env...)
+	path := defaultPath
+	var env []string
 	have := map[string]bool{}
-	for _, e := range env {
-		k, _, _ := strings.Cut(e, "=")
-		have[k] = true
+	for _, e := range in.Env {
+		k, v, _ := strings.Cut(e, "=")
+		switch {
+		case serverVar(k):
+			env = append(env, e)
+			have[k] = true
+		case !in.container():
+		case k == "PATH" && v != "":
+			path = v
+		case k == "HOME":
+			env = append(env, e)
+		case k == "LD_LIBRARY_PATH":
+			env = append(env, "MANSUR_LD_LIBRARY_PATH="+v) // set by shEnv, inside the container only
+		}
 	}
-	if !have["PATH"] {
-		env = append(env, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
-	}
-	if !in.container() {
+	env = append(env, "PATH="+path)
+	if !in.container() && in.trustedOwner() {
 		env = append(env, "HOME=/root") // /root/.my.cnf
 	}
 	for _, name := range loginNames() {
-		if have[name] {
-			continue
+		if have[name] || !in.container() && !in.trustedOwner() {
+			continue // the script reads the file itself, with its own user's rights
 		}
 		if f := envValue(env, name+"_FILE"); f != "" {
-			if b, err := os.ReadFile(procPath(in.PID, "root", f)); err == nil {
+			if b, err := readInside(in.PID, f); err == nil {
 				env = append(env, name+"="+strings.TrimRight(string(b), "\r\n"))
 			}
 		}
@@ -280,6 +308,17 @@ func execEnv(in instance, s protocol.Source) []string {
 		env = append(env, fmt.Sprintf("MANSUR_PORT=%d", port))
 	}
 	return env
+}
+
+// readInside reads a file of the server's own filesystem. A link that leads out of it is
+// refused: resolved by the agent it would name a file of the host.
+func readInside(pid int, path string) ([]byte, error) {
+	root, err := os.OpenRoot(procPath(pid, "root"))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.ReadFile(strings.TrimPrefix(filepath.Clean("/"+path), "/"))
 }
 
 func envValue(env []string, k string) string {
@@ -374,7 +413,7 @@ func instExec(ctx context.Context, in instance, s protocol.Source, action string
 		extra = []*os.File{exe}
 		args = append(args, "/proc/self/fd/3", nsexecArg)
 	}
-	args = append(args, "sh", "-c", script+action)
+	args = append(args, "sh", "-c", shEnv+script+action)
 	cmd := exec.CommandContext(ctx, "nsenter", args...)
 	cmd.ExtraFiles = extra
 	cmd.Env = execEnv(in, s)
@@ -400,16 +439,42 @@ func instExec(ctx context.Context, in instance, s protocol.Source, action string
 // the server's socket and files (a Redis socket of 0770, an RDB of 0600, Mongo's 0700 socket)
 // and needs no capability at all. MySQL stays root there (without capabilities, nsexec.go):
 // root@localhost of MariaDB logs in by the socket's uid. On the host, the host's own tools as
-// root (/root/.my.cnf, debian.cnf, a Redis .conf of 0640), except Postgres, which only ever
-// lets its own user in by peer authentication.
+// root (/root/.my.cnf, debian.cnf, a Redis .conf of 0640) for a server of the system
+// (trustedOwner); any other process that is named like a database gets no more rights than
+// its owner has. Postgres always runs as its own user: peer authentication lets in no other.
 func execUser(in instance) (uid, gid int) {
 	switch {
 	case in.Kind == protocol.SourcePostgres:
 		return in.UID, in.GID
 	case in.container() && in.Kind != protocol.SourceMySQL:
 		return in.UID, in.GID
+	case !in.container() && !in.trustedOwner():
+		return in.UID, in.GID
 	}
 	return 0, 0
+}
+
+// dbUsers: the system accounts packages run each database under.
+var dbUsers = map[string][]string{
+	protocol.SourcePostgres: {"postgres"},
+	protocol.SourceMySQL:    {"mysql", "mariadb"},
+	protocol.SourceMongo:    {"mongodb", "mongod"},
+	protocol.SourceRedis:    {"redis", "valkey", "keydb"},
+}
+
+// userName is the login name of a uid; replaced in tests.
+var userName = func(uid int) string {
+	u, err := user.LookupId(strconv.Itoa(uid))
+	if err != nil {
+		return ""
+	}
+	return u.Username
+}
+
+// trustedOwner: the server was started by the system, not by some user of it. The process
+// name alone proves nothing: anyone on the machine can pick it.
+func (in instance) trustedOwner() bool {
+	return in.UID == 0 || slices.Contains(dbUsers[in.Kind], userName(in.UID))
 }
 
 // agentBinary opens the agent's own executable for nsexec: by fd, since its path does not

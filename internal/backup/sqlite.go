@@ -287,22 +287,31 @@ func sqliteCopies(staging string) [][2]string {
 // useSQLiteCopies puts each consistent copy restored under target in place of the
 // file restored at its original path, with that file's owner and mode. The old
 // journal files go too: a hot journal next to the copy would be replayed into it.
+//
+// Everything goes through os.Root: a restored folder can be a symlink (the backup keeps
+// links as they were), and following it would touch the live file instead of the restored one.
 func useSQLiteCopies(target string) {
+	root, err := os.OpenRoot(target)
+	if err != nil {
+		return
+	}
+	defer func() { _ = root.Close() }()
+	staging := strings.TrimPrefix(filepath.Join(StagingDir(), sqliteDir), "/")
 	for _, c := range sqliteCopies(filepath.Join(target, StagingDir())) {
-		dst := filepath.Join(target, c[1])
-		st, err := os.Stat(dst)
-		if err != nil {
-			continue // the original was not restored (another --include)
+		dst := strings.TrimPrefix(c[1], "/")
+		st, err := root.Lstat(dst)
+		if err != nil || !st.Mode().IsRegular() {
+			continue // the original was not restored (another --include), or is not a file in here
 		}
-		if err := os.Rename(c[0], dst); err != nil {
+		if err := root.Rename(filepath.Join(staging, dst), dst); err != nil {
 			continue
 		}
-		_ = os.Chmod(dst, st.Mode().Perm())
+		_ = root.Chmod(dst, st.Mode().Perm())
 		if sys, ok := st.Sys().(*syscall.Stat_t); ok {
-			_ = os.Lchown(dst, int(sys.Uid), int(sys.Gid))
+			_ = root.Lchown(dst, int(sys.Uid), int(sys.Gid))
 		}
 		for _, s := range sidecarSuffixes {
-			_ = os.Remove(dst + s)
+			_ = root.Remove(dst + s)
 		}
 	}
 }

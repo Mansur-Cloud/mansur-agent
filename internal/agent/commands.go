@@ -109,7 +109,13 @@ func reported(r protocol.CommandResult) protocol.CommandResult {
 	return r
 }
 
-var unitRe = regexp.MustCompile(`^[A-Za-z0-9@._-]+\.service$`)
+var (
+	unitRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9@._-]*\.service$`)
+	// units whose start reboots, stops or suspends the machine: the agent never does that
+	powerUnitRe = regexp.MustCompile(`^(systemd-(reboot|soft-reboot|poweroff|halt|kexec|suspend|hibernate|hybrid-sleep|suspend-then-hibernate)|emergency|rescue|initrd-.*)\.service$`)
+)
+
+func restartableUnit(u string) bool { return unitRe.MatchString(u) && !powerUnitRe.MatchString(u) }
 
 func (a *Agent) run(ctx context.Context, c protocol.Command) protocol.CommandResult {
 	switch c.Kind {
@@ -192,7 +198,7 @@ func (a *Agent) run(ctx context.Context, c protocol.Command) protocol.CommandRes
 				return fail(err)
 			}
 			return ok("контейнер " + args.Container + " перезапущен")
-		case unitRe.MatchString(args.Unit):
+		case restartableUnit(args.Unit):
 			if _, err := sys.Run(ctx, 2*time.Minute, "systemctl", "restart", args.Unit); err != nil {
 				return fail(err)
 			}

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -342,12 +343,16 @@ func (r *Restic) RepoSize(ctx context.Context) (int64, error) {
 	return st.TotalSize, nil
 }
 
+// snapshotID: the short or full id restic prints. The id comes in a command and goes to
+// restic as an argument, so nothing but an id may pass.
+var snapshotID = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
+
 // Restore restores a snapshot next to current data, never on top (tech doc 5.6).
 func Restore(ctx context.Context, cfg protocol.BackupConfig, a protocol.RestoreArgs) (string, error) {
-	if a.SnapshotID == "" {
-		return "", errors.New("snapshot_id is required")
+	if !snapshotID.MatchString(a.SnapshotID) {
+		return "", errors.New("snapshot_id must be a restic snapshot id")
 	}
-	target := filepath.Join(state.VarDir, "restore", sanitize(a.SnapshotID)+"-"+time.Now().Format("20060102-150405"))
+	target := filepath.Join(state.VarDir, "restore", a.SnapshotID+"-"+time.Now().Format("20060102-150405"))
 	if err := os.MkdirAll(target, 0o700); err != nil {
 		return "", err
 	}
