@@ -34,7 +34,7 @@ for s in $stacks; do
     failed="$failed $s"; down; rm -rf "${work:?}/$s"; continue
   fi
   if [ -f "$work/$s/seed.sh" ]; then (cd "$work/$s" && timeout 600 sh seed.sh) >"$work/$s.seed.log" 2>&1; fi
-  if ! (cd "$here/../.." && STACK="$s" STACK_DIR="$work/$s" go test -tags stacks -count=1 -timeout 60m ./test/stacks/ -v) >"$work/$s.log" 2>&1; then
+  if ! (cd "$here/../.." && STACK="$s" STACK_DIR="$work/$s" CGO_ENABLED=0 go test -tags stacks -count=1 -timeout 60m ./test/stacks/ -v) >"$work/$s.log" 2>&1; then
     failed="$failed $s"
   fi
   sed -n '/RESULT/,/^}/p;/stack_test.go/p' "$work/$s.log"

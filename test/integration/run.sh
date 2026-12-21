@@ -40,4 +40,5 @@ docker exec mansur-it-db psql -U shop -d shop -qc \
 docker exec mansur-it-db psql -U shop -d shop -qc "create database analytics"
 docker exec mansur-it-db psql -U shop -d analytics -qc "create table visits(id serial primary key); insert into visits default values;"
 
-go test -tags integration -count=1 -v ./test/integration/...
+# static, as releases: the agent runs its own binary inside the containers (nsexec.go)
+CGO_ENABLED=0 go test -tags integration -count=1 -v ./test/integration/...
