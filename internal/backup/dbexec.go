@@ -3,6 +3,7 @@ package backup
 import (
 	"bytes"
 	"context"
+	"debug/elf"
 	"errors"
 	"fmt"
 	"io"
@@ -353,18 +354,29 @@ func instExec(ctx context.Context, in instance, s protocol.Source, action string
 		}
 		stdin = rc.Pass + "\n" + rc.Conf + "\n" + rc.Port + "\n" + rc.Socket + "\n"
 	}
-	uid, gid := 0, 0
-	if in.Kind == protocol.SourcePostgres {
-		uid, gid = in.UID, in.GID // peer authentication; Postgres never runs as root
-	}
+	uid, gid := execUser(in)
 	args := []string{"-t", strconv.Itoa(in.PID), "-m", "-u", "-i", "-n", "-p", "-r", "-w"}
 	if !sameNS(in.PID, "user") {
 		args = append(args, "-U") // rootless Docker, Podman: uids are mapped
 		uid = insideID(sys.ReadFile(procPath(in.PID, "uid_map")), uid)
 		gid = insideID(sys.ReadFile(procPath(in.PID, "gid_map")), gid)
 	}
-	args = append(args, "-S", strconv.Itoa(uid), "-G", strconv.Itoa(gid), "--", "sh", "-c", script+action)
+	args = append(args, "-S", strconv.Itoa(uid), "-G", strconv.Itoa(gid), "--")
+	var extra []*os.File
+	if in.container() {
+		// the container's programs start only through the agent's helper, which drops
+		// root's capabilities first (nsexec.go); fd 3 is the agent's binary
+		exe, err := agentBinary()
+		if err != nil {
+			return err
+		}
+		defer exe.Close()
+		extra = []*os.File{exe}
+		args = append(args, "/proc/self/fd/3", nsexecArg)
+	}
+	args = append(args, "sh", "-c", script+action)
 	cmd := exec.CommandContext(ctx, "nsenter", args...)
+	cmd.ExtraFiles = extra
 	cmd.Env = execEnv(in, s)
 	cmd.Stdin = strings.NewReader(stdin)
 	var errb bytes.Buffer
@@ -382,6 +394,45 @@ func instExec(ctx context.Context, in instance, s protocol.Source, action string
 		return err
 	}
 	return nil
+}
+
+// execUser: who the database's tools run as. In a container, the server's own user: it owns
+// the server's socket and files (a Redis socket of 0770, an RDB of 0600, Mongo's 0700 socket)
+// and needs no capability at all. MySQL stays root there (without capabilities, nsexec.go):
+// root@localhost of MariaDB logs in by the socket's uid. On the host, the host's own tools as
+// root (/root/.my.cnf, debian.cnf, a Redis .conf of 0640), except Postgres, which only ever
+// lets its own user in by peer authentication.
+func execUser(in instance) (uid, gid int) {
+	switch {
+	case in.Kind == protocol.SourcePostgres:
+		return in.UID, in.GID
+	case in.container() && in.Kind != protocol.SourceMySQL:
+		return in.UID, in.GID
+	}
+	return 0, 0
+}
+
+// agentBinary opens the agent's own executable for nsexec: by fd, since its path does not
+// exist inside the container. It must be static (CGO_ENABLED=0, as releases are): the
+// container has neither the host's loader nor its libc.
+func agentBinary() (*os.File, error) {
+	p, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(p) //nolint:gosec // our own binary
+	if err != nil {
+		return nil, err
+	}
+	if e, err := elf.NewFile(f); err == nil {
+		for _, prog := range e.Progs {
+			if prog.Type == elf.PT_INTERP {
+				f.Close()
+				return nil, errors.New("агент собран с динамической линковкой и не может запускаться в контейнере: соберите его с CGO_ENABLED=0")
+			}
+		}
+	}
+	return f, nil
 }
 
 // insideID maps a host uid/gid to the one inside a user namespace ("inside outside count"
