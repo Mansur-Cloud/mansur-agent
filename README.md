@@ -65,7 +65,7 @@ curl -fsSL https://get.mansurcloud.ru/install | sudo sh -s -- --token mt_...
 
 **Где работает:** Ubuntu 22.04 и 24.04, Debian 12 и 13, amd64 и arm64, нужен systemd. На Ubuntu 20.04, AlmaLinux, Rocky и Fedora мы проверяем установку, но официально их пока не поддерживаем.
 
-## Почему ему можно дать root
+## Безопасность и права root
 
 Агент работает от root: ему нужны Docker, дампы баз и firewall. Поэтому код открыт, а возможности агента ограничены.
 
