@@ -126,4 +126,4 @@ go build -o mansur ./cmd/mansur
 
 Релиз: тег `vX.Y.Z` → GoReleaser собирает linux/amd64 и linux/arm64, `checksums.txt` подписывается cosign (keyless). Ключ подписи обновлений (`RELEASE_PUBLIC_KEY`) вшивается при сборке; приватная часть хранится офлайн.
 
-Лицензия: Apache-2.0.
+Автор: [dezcode](https://github.com/ver-tuego). Лицензия: Apache-2.0.

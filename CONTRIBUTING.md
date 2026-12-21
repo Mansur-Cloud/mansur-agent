@@ -1,4 +1,4 @@
-# mansur-agent — инструкции для Claude
+# Разработка mansur-agent
 
 - Общее состояние проекта: `docs/STATUS.md` в приватном репозитории Mansur-Cloud/mansur-server.
 - `protocol/protocol.go` — источник истины для протокола; после правки в mansur-server выполнить `make sync-protocol`.

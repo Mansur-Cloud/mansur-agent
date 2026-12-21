@@ -39,4 +39,4 @@ release:
   extra_files:
     - glob: ./scripts/install.sh
 changelog:
-  use: github
+  use: git
