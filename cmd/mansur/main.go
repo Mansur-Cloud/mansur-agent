@@ -131,19 +131,23 @@ func runCheck(ctx context.Context, args []string) error {
 	if check.TelemetryDisabled() || *no {
 		return nil
 	}
-	consent := *yes || *share
+	consent, owner := *yes || *share, ""
 	if !consent {
 		tty, err := os.Open("/dev/tty")
 		if err != nil {
 			return nil // no terminal to ask: send nothing
 		}
-		consent = check.AskConsent(tty, os.Stdout)
+		in := bufio.NewReader(tty) // one reader for both questions: a second one could lose typed-ahead input
+		if consent = check.AskConsent(in, os.Stdout); consent {
+			owner = check.AskOwner(in, os.Stdout)
+		}
 		tty.Close()
 	}
 	if !consent {
 		return nil
 	}
 	t := check.Telemetry(rep, anon, version)
+	t.Owner = owner
 	if *share {
 		url, err := check.Share(ctx, api(), t, rep)
 		if err != nil {

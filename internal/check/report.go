@@ -220,6 +220,20 @@ func AskConsent(in io.Reader, out io.Writer) bool {
 	return line == "y" || line == "yes" || line == "д" || line == "да"
 }
 
+// AskOwner asks whose server this is. Asked only after a "y" to AskConsent, because the
+// answer is sent with the same statistics. Anything but 1 or 2 means "skip".
+func AskOwner(in io.Reader, out io.Writer) string {
+	fmt.Fprint(out, "Чей это сервер? 1 — ваш, 2 — клиента, Enter — пропустить: ")
+	line, _ := bufio.NewReader(in).ReadString('\n')
+	switch strings.TrimSpace(line) {
+	case "1":
+		return protocol.OwnerSelf
+	case "2":
+		return protocol.OwnerClient
+	}
+	return ""
+}
+
 func Telemetry(r Report, anonID, version string) protocol.CheckTelemetry {
 	ids := make([]string, 0, len(r.Findings))
 	for _, f := range r.Findings {

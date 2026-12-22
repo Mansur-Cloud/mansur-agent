@@ -1,6 +1,7 @@
 package check
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"strings"
@@ -77,5 +78,22 @@ func TestRunListsAllChecks(t *testing.T) {
 	}
 	if fails == 0 || len(r.Findings) < fails {
 		t.Errorf("fails %d, findings %d", fails, len(r.Findings))
+	}
+}
+
+// Both questions read one terminal: the answer to the second is not lost when typed ahead,
+// and only 1 and 2 count as an answer.
+func TestAskOwner(t *testing.T) {
+	for input, want := range map[string]string{
+		"y\n1\n": protocol.OwnerSelf, "y\n2\n": protocol.OwnerClient, "y\n 2 \n": protocol.OwnerClient,
+		"y\n\n": "", "y\nда\n": "", "y\n": "",
+	} {
+		in, out := bufio.NewReader(strings.NewReader(input)), &strings.Builder{}
+		if !AskConsent(in, out) {
+			t.Fatalf("%q: no consent", input)
+		}
+		if got := AskOwner(in, out); got != want {
+			t.Errorf("%q: got %q, want %q", input, got, want)
+		}
 	}
 }

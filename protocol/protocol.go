@@ -494,7 +494,14 @@ type CheckTelemetry struct {
 	UTMMedium    string   `json:"utm_medium,omitempty"`
 	UTMCampaign  string   `json:"utm_campaign,omitempty"`
 	DurationMS   int64    `json:"duration_ms"`
+	Owner        string   `json:"owner,omitempty"` // OwnerSelf or OwnerClient, empty: not answered
 }
+
+// Whose server was checked: the optional second question of `mansur check`.
+const (
+	OwnerSelf   = "own"
+	OwnerClient = "client"
+)
 
 // CheckReport is uploaded with --share and gets a public link. Details are
 // stripped of hostnames and paths by the CLI before upload; Facts, Checks and System
